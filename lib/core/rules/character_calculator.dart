@@ -3,6 +3,8 @@ import 'dart:math';
 import '../../data/compendium/compendium_repository.dart';
 import '../../data/compendium/models/compendium_models.dart';
 import 'aprendizado_magia_service.dart';
+import 'condition_engine.dart';
+import 'dice_roll_service.dart';
 import 'effect_engine.dart';
 import 'models/calculo_models.dart';
 import 'models/personagem_ficha.dart';
@@ -38,10 +40,12 @@ const PoderEntry _poderBrigaLutador = PoderEntry(
 class CharacterCalculator {
   final CompendiumRepository compendium;
   final EffectEngine effectEngine;
+  final ConditionEngine conditionEngine;
 
   const CharacterCalculator(
     this.compendium, {
     this.effectEngine = const EffectEngine(),
+    this.conditionEngine = const ConditionEngine(),
   });
 
   Future<FichaCalculada> calcular(PersonagemFicha ficha) async {
@@ -55,6 +59,8 @@ class CharacterCalculator {
       if (entry != null) classesMap[c.classeId] = entry;
     }
 
+    final todasArmas = await compendium.listarArmas();
+    final armasMap = {for (final a in todasArmas) a.id: a};
     final armadura = ficha.armaduraId != null
         ? (await compendium.listarArmaduras())
             .where((a) => a.id == ficha.armaduraId)
@@ -65,6 +71,39 @@ class CharacterCalculator {
             .where((e) => e.id == ficha.escudoId)
             .firstOrNull
         : null;
+    final todosItens = await compendium.listarItens();
+    final itensMap = {for (final i in todosItens) i.id: i};
+
+    // Calcula carga atual e itens vestidos diretamente no domínio
+    var cargaAtual = 0.0;
+    for (final item in ficha.armas) {
+      final base = armasMap[item.id]?.weight ?? 1.0;
+      final pesoUnit = item.melhorias.contains('discreto')
+          ? max(1.0, base - 1.0)
+          : base;
+      cargaAtual += pesoUnit * item.quantidade;
+    }
+    if (armadura != null) {
+      final base = armadura.weight ?? 2.0;
+      cargaAtual += ficha.armaduraMelhorias.contains('discreto')
+          ? max(1.0, base - 1.0)
+          : base;
+    }
+    if (escudo != null) {
+      final base = escudo.weight ?? 1.0;
+      cargaAtual += ficha.escudoMelhorias.contains('discreto')
+          ? max(1.0, base - 1.0)
+          : base;
+    }
+    var itensVestidosCount = 0;
+    for (final item in ficha.itens) {
+      final entry = itensMap[item.id];
+      final pesoUnit = item.id == 'sela' ? 0.0 : (entry?.weight ?? 0.5);
+      cargaAtual += pesoUnit * item.quantidade;
+      if (item.equipado && entry?.category == 'vestuario') {
+        itensVestidosCount += 1;
+      }
+    }
 
     // 1. Reúne todos os poderes ativos (habilidades raciais + habilidades de classe por nível + escolhidos)
     final todosPoderIds = <String>{
@@ -114,64 +153,7 @@ class CharacterCalculator {
     final modCon = atributos['CON']!.total;
     final modCar = atributos['CAR']!.total;
 
-    // 5. PV Máximo e PM Máximo
-    final pvMax = _calcularPvMax(
-      ficha: ficha,
-      classesMap: classesMap,
-      modCon: modCon,
-      modCar: modCar,
-      hookResult: hookResult,
-    );
-    final pmMax = _calcularPmMax(
-      ficha: ficha,
-      classesMap: classesMap,
-      atributos: atributos,
-      hookResult: hookResult,
-    );
-
-    // 6. Penalidade de Armadura (armadura + escudo + Chassi de Golem)
-    final penArmadura = (armadura?.armorPenalty ?? 0).abs() +
-        (escudo?.armorPenalty ?? 0).abs() +
-        (raca?.id == 'golem' ? 2 : 0);
-
-    // 7. Defesa
-    final destrezaLimitada = armadura?.isHeavy ?? false;
-    final defesa = _calcularDefesa(
-      ficha: ficha,
-      modDes: modDes,
-      modCar: modCar,
-      destrezaLimitada: destrezaLimitada,
-      armadura: armadura,
-      escudo: escudo,
-      hookResult: hookResult,
-    );
-
-    // 8. Perícias
-    final periciasCalculadas = _calcularPericias(
-      ficha: ficha,
-      raca: raca,
-      periciasCatalogo: periciasCatalogo,
-      atributos: atributos,
-      penArmadura: penArmadura,
-      hookResult: hookResult,
-    );
-
-    // 9. Deslocamento, Carga e RD
-    final deslocamentoBase = raca?.movement ?? 9;
-    final parcelasDesl = <ParcelaCalculo>[
-      ParcelaCalculo(rotulo: 'Raça', valor: deslocamentoBase),
-      ...?hookResult.bonusStats['deslocamento'],
-    ];
-    if (ficha.condicoesAtivasIds.contains('imovel')) {
-      parcelasDesl.add(
-        ParcelaCalculo(rotulo: 'Imóvel', valor: -deslocamentoBase),
-      );
-    }
-    final deslocamento = ValorCalculado(
-      total: max(0, _somar(parcelasDesl)),
-      parcelas: parcelasDesl,
-    );
-
+    // 4b. Carga máxima & Sobrecarga automática -> alimenta ConditionEngine
     final cargaBruta = modFor >= 0 ? 10 + (2 * modFor) : max(1, 10 + modFor);
     final cargaBase =
         raca?.size == 'minúsculo' ? max(1, cargaBruta ~/ 2) : cargaBruta;
@@ -188,19 +170,269 @@ class CharacterCalculator {
       total: max(1, _somar(parcelasCarga)),
       parcelas: parcelasCarga,
     );
+    final sobrecarregadoPorCarga = cargaAtual > cargaMaxima.total;
 
-    final parcelasRd = <ParcelaCalculo>[...?hookResult.bonusStats['rd']];
+    final condicoesLista = await compendium.listarCondicoes();
+    final condicoesMap = {for (final c in condicoesLista) c.id: c};
+    final imuneReducaoDesl = raca?.id == 'anao' || raca?.id == 'golem';
+    final condResult = conditionEngine.avaliar(
+      condicoesAtivasIds: [
+        ...ficha.condicoesAtivasIds,
+        if (sobrecarregadoPorCarga &&
+            !ficha.condicoesAtivasIds.contains('sobrecarregado'))
+          'sobrecarregado',
+      ],
+      catalogo: condicoesMap,
+      efeitosTemporarios: ficha.efeitosTemporarios,
+      imuneReducaoDeslocamento: imuneReducaoDesl,
+      acumularPenalidadesMesmoEfeito: ficha.acumularPenalidadesCondicoes,
+    );
+
+    // 5. PV Máximo e PM Máximo
+    final pvMax = _calcularPvMax(
+      ficha: ficha,
+      classesMap: classesMap,
+      modCon: modCon,
+      modCar: modCar,
+      hookResult: hookResult,
+    );
+    final pmMax = _calcularPmMax(
+      ficha: ficha,
+      classesMap: classesMap,
+      atributos: atributos,
+      hookResult: hookResult,
+    );
+
+    // 6. Penalidade de Armadura (armadura/escudo com melhorias/mitral + Chassi de Golem + Casaco Longo + Sobrecarregado)
+    var penArm = armadura?.armorPenalty.abs() ?? 0;
+    if (armadura != null) {
+      if (ficha.armaduraMelhorias.contains('reforcada')) penArm += 1;
+      if (ficha.armaduraMelhorias.contains('ajustada')) penArm -= 1;
+      if (ficha.armaduraMelhorias.contains('sob_medida') ||
+          ficha.armaduraMaterial == 'mitral') {
+        penArm -= 2;
+      }
+      penArm = max(0, penArm);
+    }
+    var penEsc = escudo?.armorPenalty.abs() ?? 0;
+    if (escudo != null) {
+      if (ficha.escudoMelhorias.contains('reforcada')) penEsc += 1;
+      if (ficha.escudoMelhorias.contains('ajustada')) penEsc -= 1;
+      if (ficha.escudoMelhorias.contains('sob_medida') ||
+          ficha.escudoMaterial == 'mitral') {
+        penEsc -= 2;
+      }
+      penEsc = max(0, penEsc);
+    }
+    final penCasaco = ficha.itens.any((i) => i.equipado && i.id == 'casaco_longo')
+        ? 2
+        : 0;
+    final penArmadura = penArm +
+        penEsc +
+        (raca?.id == 'golem' ? 2 : 0) +
+        penCasaco +
+        condResult.bonusPenalidadeArmadura;
+
+    final primeiraClasse = ficha.classes.isNotEmpty
+        ? classesMap[ficha.classes.first.classeId]
+        : null;
+    final temPoderProf = todosPoderIds.contains('proficiencia');
+    final armorsProf = primeiraClasse?.proficiencies['armors'];
+    final profArmaduraLeve =
+        temPoderProf || (primeiraClasse != null && primeiraClasse.id != 'arcanista');
+    final profArmaduraPesada = temPoderProf ||
+        (armorsProf is List && armorsProf.contains('pesadas'));
+    final profEscudo =
+        temPoderProf || (primeiraClasse?.proficiencies['shields'] == true);
+
+    var penArmaduraSemProf = 0;
+    if (armadura != null) {
+      final proficiente =
+          armadura.isHeavy ? profArmaduraPesada : profArmaduraLeve;
+      if (!proficiente) {
+        penArmaduraSemProf += penArm;
+      }
+    }
+    if (escudo != null && !profEscudo) {
+      penArmaduraSemProf += penEsc;
+    }
+
+    // 7. Defesa
+    final destrezaLimitada = armadura?.isHeavy ?? false;
+    final defesa = _calcularDefesa(
+      ficha: ficha,
+      modDes: modDes,
+      modCar: modCar,
+      destrezaLimitada: destrezaLimitada,
+      armadura: armadura,
+      escudo: escudo,
+      hookResult: hookResult,
+      condResult: condResult,
+    );
+
+    // 8. Perícias
+    final periciasCalculadas = _calcularPericias(
+      ficha: ficha,
+      raca: raca,
+      periciasCatalogo: periciasCatalogo,
+      atributos: atributos,
+      penArmadura: penArmadura,
+      penArmaduraSemProficiencia: penArmaduraSemProf,
+      armadura: armadura,
+      escudo: escudo,
+      hookResult: hookResult,
+      condResult: condResult,
+    );
+
+    // 9. Deslocamento e RD
+    final deslocamentoBase = raca?.movement ?? 9;
+    final parcelasDesl = <ParcelaCalculo>[
+      ParcelaCalculo(rotulo: 'Raça', valor: deslocamentoBase),
+      if (destrezaLimitada && !imuneReducaoDesl)
+        const ParcelaCalculo(rotulo: 'Armadura Pesada', valor: -3),
+      ...?hookResult.bonusStats['deslocamento'],
+      ...condResult.parcelasDeslocamento,
+      if (ficha.bonusManualDeslocamento != 0)
+        ParcelaCalculo(rotulo: 'Manual', valor: ficha.bonusManualDeslocamento),
+    ];
+    final deslAntesFixo = max(0, _somar(parcelasDesl));
+    final double deslocamentoEfetivo;
+    if (condResult.deslocamentoFixo != null) {
+      deslocamentoEfetivo = condResult.deslocamentoFixo!;
+      if (deslocamentoEfetivo == 0.0 && deslAntesFixo > 0) {
+        parcelasDesl.add(
+          ParcelaCalculo(rotulo: 'Imóvel', valor: -deslAntesFixo),
+        );
+      }
+    } else {
+      deslocamentoEfetivo =
+          deslAntesFixo * condResult.deslocamentoMultiplicador;
+    }
+    final deslocamento = ValorCalculado(
+      total: max(0, _somar(parcelasDesl)),
+      parcelas: parcelasDesl,
+    );
+
+    final parcelasRd = <ParcelaCalculo>[
+      ...?hookResult.bonusStats['rd'],
+      ...condResult.parcelasRd,
+      if (armadura != null && ficha.armaduraMaterial == 'adamante')
+        ParcelaCalculo(
+          rotulo: '${armadura.name} (Adamante)',
+          valor: armadura.isHeavy ? 5 : 2,
+        ),
+      if (escudo != null && ficha.escudoMaterial == 'adamante')
+        ParcelaCalculo(rotulo: '${escudo.name} (Adamante)', valor: 2),
+      if (ficha.bonusManualRd != 0)
+        ParcelaCalculo(rotulo: 'Manual', valor: ficha.bonusManualRd),
+    ];
     final rdPadrao = ValorCalculado(
       total: max(0, _somar(parcelasRd)),
       parcelas: parcelasRd,
     );
-    final rdTipada = <String, ValorCalculado>{
+    final rdTipadaBruta = <String, List<ParcelaCalculo>>{
       for (final entry in hookResult.bonusRdTipada.entries)
-        entry.key: ValorCalculado(
-          total: max(0, _somar(entry.value)),
-          parcelas: entry.value,
-        ),
+        entry.key: [...entry.value],
     };
+    if (armadura != null && ficha.armaduraMaterial == 'gelo_eterno') {
+      rdTipadaBruta
+          .putIfAbsent('fogo', () => <ParcelaCalculo>[])
+          .add(
+            ParcelaCalculo(
+              rotulo: '${armadura.name} (Gelo Eterno)',
+              valor: armadura.isHeavy ? 10 : 5,
+            ),
+          );
+    }
+    if (escudo != null && ficha.escudoMaterial == 'gelo_eterno') {
+      rdTipadaBruta
+          .putIfAbsent('fogo', () => <ParcelaCalculo>[])
+          .add(ParcelaCalculo(rotulo: '${escudo.name} (Gelo Eterno)', valor: 5));
+    }
+    for (final entry in ficha.bonusManualRdTipada.entries) {
+      if (entry.value == 0) continue;
+      rdTipadaBruta
+          .putIfAbsent(entry.key, () => <ParcelaCalculo>[])
+          .add(ParcelaCalculo(rotulo: 'Manual', valor: entry.value));
+    }
+    final rdTipada = <String, ValorCalculado>{
+      for (final entry in rdTipadaBruta.entries)
+        if (_somar(entry.value) > 0)
+          entry.key: ValorCalculado(
+            total: max(0, _somar(entry.value)),
+            parcelas: entry.value,
+          ),
+    };
+
+    // Proficiências de armas e resumo legível (exclusivamente da classe inicial + poder + extras)
+    final proficienciasArmas = <String>{'simples'};
+    final proficiencias = <String>{'Armas Simples'};
+    final weapons = primeiraClasse?.proficiencies['weapons'];
+    if (weapons is List) {
+      for (final w in weapons) {
+        final low = w.toString().toLowerCase();
+        proficienciasArmas.add(low);
+        if (low == 'marciais') proficiencias.add('Armas Marciais');
+        if (low == 'exoticas') proficiencias.add('Armas Exóticas');
+        if (low == 'fogo') proficiencias.add('Armas de Fogo');
+      }
+    }
+    if (profArmaduraLeve && raca?.id != 'golem') {
+      proficiencias.add('Armaduras Leves');
+    }
+    if (profArmaduraPesada) proficiencias.add('Armaduras Pesadas');
+    if (profEscudo) proficiencias.add('Escudos');
+    if (temPoderProf) {
+      // ponytail: poder proficiencia libera categorias até seleção granular.
+      proficienciasArmas.addAll(const {'marciais', 'exoticas', 'fogo'});
+      proficiencias.add('Proficiência (Poder)');
+    }
+    if (raca?.id == 'anao') {
+      proficienciasArmas.add('machado_anao');
+      proficiencias.add('Machado Anão (Simples)');
+    }
+    if (raca?.id == 'sereia_tritao') {
+      proficienciasArmas.add('tridente');
+      proficiencias.add('Tridente (Simples)');
+    }
+    for (final extra in ficha.proficienciasExtras) {
+      final limpo = extra.trim();
+      if (limpo.isEmpty) continue;
+      proficiencias.add(limpo);
+      final norm = ConditionEngine.normalizarBusca(limpo);
+      if (norm.contains('marcia')) proficienciasArmas.add('marciais');
+      if (norm.contains('exotic')) proficienciasArmas.add('exoticas');
+      if (norm.contains('fogo')) proficienciasArmas.add('fogo');
+    }
+
+    // Sentidos a partir da raça e poderes ativos
+    final sentidos = <String>[];
+    if (raca != null) {
+      final rangeSuffix =
+          raca.visionRange != null ? ' (${raca.visionRange}m)' : '';
+      final visaoLabel = switch (raca.vision) {
+        'visao_no_escuro' => 'Visão no escuro$rangeSuffix',
+        'baixa_luminosidade' => 'Visão na penumbra$rangeSuffix',
+        _ => 'Visão normal',
+      };
+      sentidos.add(visaoLabel);
+    } else {
+      sentidos.add('Visão normal');
+    }
+    const nomesSentidosPoder = {
+      'faro': 'Faro',
+      'sentidos_agucados': 'Sentidos Aguçados',
+      'percepcao_as_cegas': 'Percepção às Cegas',
+      'visao_no_escuro': 'Visão no escuro',
+      'visao_na_penumbra': 'Visão na penumbra',
+    };
+    for (final p in poderesAtivos) {
+      final nomeSentido = nomesSentidosPoder[p.id];
+      if (nomeSentido != null &&
+          !sentidos.any((s) => s.toLowerCase().startsWith(nomeSentido.toLowerCase()))) {
+        sentidos.add(nomeSentido);
+      }
+    }
 
     return FichaCalculada(
       atributos: atributos,
@@ -208,6 +440,7 @@ class CharacterCalculator {
       pmMax: pmMax,
       defesa: defesa,
       deslocamentoMetros: deslocamento,
+      deslocamentoEfetivoMetros: deslocamentoEfetivo,
       cargaMaxima: cargaMaxima,
       rdPadrao: rdPadrao,
       rdTipada: rdTipada,
@@ -219,6 +452,19 @@ class CharacterCalculator {
       poderes: hookResult.poderesAvaliados,
       escolhasPendentes: hookResult.escolhasPendentes,
       togglesCombate: hookResult.togglesCombate,
+      avisosAtivos: condResult.avisosSituacionais,
+      bonusCustoPmCondicoes: condResult.custoPmExtra,
+      defesaCondicional: condResult.defesaCondicional,
+      condicoesEfetivasIds: condResult.condicoesEfetivasIds,
+      bonusAtaqueCondicoes: condResult.parcelasAtaque,
+      bonusAtaqueCorpoACorpoCondicoes: condResult.parcelasAtaqueCorpoACorpo,
+      bonusDanoEfeitos: condResult.parcelasDano,
+      proficienciasArmas: proficienciasArmas,
+      cargaAtual: cargaAtual,
+      sobrecarregadoPorCarga: sobrecarregadoPorCarga,
+      itensVestidosCount: itensVestidosCount,
+      proficiencias: proficiencias,
+      sentidos: sentidos,
     );
   }
 
@@ -303,6 +549,11 @@ class CharacterCalculator {
             valor: -perdaCarisma,
           ),
         );
+      }
+
+      final manual = ficha.bonusManualAtributos[sigla] ?? 0;
+      if (manual != 0) {
+        parcelas.add(ParcelaCalculo(rotulo: 'Manual', valor: manual));
       }
 
       mapa[sigla] = ValorCalculado(total: _somar(parcelas), parcelas: parcelas);
@@ -398,6 +649,7 @@ class CharacterCalculator {
   }) {
     final parcelas = <ParcelaCalculo>[];
     final nivelTotal = ficha.nivelTotal;
+    final atributosSomadosPm = <String>{};
 
     for (final c in ficha.classes) {
       final entry = classesMap[c.classeId];
@@ -408,14 +660,14 @@ class CharacterCalculator {
             valor: c.nivel * entry.pmPerLevel,
           ),
         );
-        // Soma atributo-chave no total de PM (conjuradores via AprendizadoMagiaService + Paladino Abençoado).
+        // Soma atributo-chave no total de PM (sem acumular o mesmo atributo duas vezes em multiclasse).
         final chaveAtrib = c.classeId == 'paladino'
             ? 'CAR'
             : AprendizadoMagiaService.regraParaClasse(
                 classeId: c.classeId,
                 caminhoArcanista: c.caminho,
               )?.atributoChave;
-        if (chaveAtrib != null) {
+        if (chaveAtrib != null && atributosSomadosPm.add(chaveAtrib)) {
           final mod = atributos[chaveAtrib]?.total ?? 0;
           if (mod > 0) {
             parcelas.add(
@@ -467,6 +719,7 @@ class CharacterCalculator {
     required ArmaduraEntry? armadura,
     required EscudoEntry? escudo,
     required HookEvaluationResult hookResult,
+    required ConditionEvaluationResult condResult,
   }) {
     final parcelas = <ParcelaCalculo>[
       const ParcelaCalculo(rotulo: 'Base', valor: 10),
@@ -479,6 +732,14 @@ class CharacterCalculator {
       } else {
         parcelas.add(ParcelaCalculo(rotulo: 'DES', valor: modDes));
       }
+    } else if (ficha.armaduraMaterial == 'mitral' && modDes > 0) {
+      parcelas.add(
+        ParcelaCalculo(rotulo: 'DES (Mitral)', valor: min(modDes, 2)),
+      );
+    } else if (ficha.armaduraMelhorias.contains('delicada') && modDes > 0) {
+      parcelas.add(
+        ParcelaCalculo(rotulo: 'DES (Delicada)', valor: min(modDes, 1)),
+      );
     } else {
       parcelas.add(const ParcelaCalculo(rotulo: 'DES (Armadura Pesada)', valor: 0));
     }
@@ -502,10 +763,19 @@ class CharacterCalculator {
         ParcelaCalculo(rotulo: armadura.name, valor: armadura.defenseBonus),
       );
     }
+    if (armadura != null && ficha.armaduraMelhorias.contains('reforcada')) {
+      parcelas.add(const ParcelaCalculo(rotulo: 'Armadura Reforçada', valor: 1));
+    }
     if (escudo != null && escudo.defenseBonus != 0) {
       parcelas.add(
         ParcelaCalculo(rotulo: escudo.name, valor: escudo.defenseBonus),
       );
+    }
+    if (escudo != null && ficha.escudoMelhorias.contains('reforcada')) {
+      parcelas.add(const ParcelaCalculo(rotulo: 'Escudo Reforçado', valor: 1));
+    }
+    if (ficha.itens.any((i) => i.equipado && i.melhorias.contains('vigilante'))) {
+      parcelas.add(const ParcelaCalculo(rotulo: 'Esotérico Vigilante', valor: 2));
     }
 
     for (final p
@@ -513,17 +783,8 @@ class CharacterCalculator {
       parcelas.add(p);
     }
 
-    // Condições oficiais que afetam Defesa
-    final conds = ficha.condicoesAtivasIds.toSet();
-    if (conds.contains('vulneravel')) {
-      parcelas.add(const ParcelaCalculo(rotulo: 'Vulnerável', valor: -2));
-    }
-    if (conds.contains('desprevenido') || conds.contains('surpreendido')) {
-      parcelas.add(const ParcelaCalculo(rotulo: 'Desprevenido', valor: -5));
-    }
-    if (conds.contains('indefeso') || conds.contains('inconsciente')) {
-      parcelas.add(const ParcelaCalculo(rotulo: 'Indefeso', valor: -10));
-    }
+    // Condições oficiais e efeitos temporários (ConditionEngine)
+    parcelas.addAll(condResult.parcelasDefesa);
 
     if (ficha.bonusManualDefesa != 0) {
       parcelas.add(
@@ -534,13 +795,36 @@ class CharacterCalculator {
     return ValorCalculado(total: _somar(parcelas), parcelas: parcelas);
   }
 
+  static const Map<String, List<(String rotulo, String periciaId, int bonus)>>
+      _bonusPericiasItens = {
+    'bandana': [('Bandana', 'intimidacao', 1)],
+    'camisa_bufante': [('Camisa Bufante', 'atuacao', 1)],
+    'capa_esvoacante': [('Capa Esvoaçante', 'enganacao', 1)],
+    'capa_pesada': [('Capa Pesada', 'fortitude', 1)],
+    'farrapos_de_ermitao': [
+      ('Farrapos de Ermitão', 'adestramento', 2),
+      ('Farrapos de Ermitão', 'diplomacia', -2),
+    ],
+    'gorro_de_ervas': [('Gorro de Ervas', 'vontade', 1)],
+    'luva_de_pelica': [('Luva de Pelica', 'ladinagem', 1)],
+    'manto_eclesiastico': [('Manto Eclesiástico', 'religiao', 1)],
+    'robe_mistico': [('Robe Místico', 'misticismo', 1)],
+    'sapatos_de_camurca': [('Sapatos de Camurça', 'acrobacia', 1)],
+    'tabardo': [('Tabardo', 'diplomacia', 1)],
+    'veste_de_seda': [('Veste de Seda', 'reflexos', 1)],
+  };
+
   Map<String, PericiaCalculada> _calcularPericias({
     required PersonagemFicha ficha,
     required RacaEntry? raca,
     required List<PericiaEntry> periciasCatalogo,
     required Map<String, ValorCalculado> atributos,
     required int penArmadura,
+    required int penArmaduraSemProficiencia,
+    required ArmaduraEntry? armadura,
+    required EscudoEntry? escudo,
     required HookEvaluationResult hookResult,
+    required ConditionEvaluationResult condResult,
   }) {
     final metadeNivel = ficha.nivelTotal ~/ 2;
     final bonusTreino = ficha.bonusTreinamento;
@@ -550,17 +834,54 @@ class CharacterCalculator {
       _ => 0,
     };
 
+    final bonusItensPorPericia = <String, List<ParcelaCalculo>>{};
+    void addItemBonus(String periciaId, String rotulo, int valor) {
+      bonusItensPorPericia
+          .putIfAbsent(periciaId, () => <ParcelaCalculo>[])
+          .add(ParcelaCalculo(rotulo: rotulo, valor: valor));
+    }
+
+    void aplicarMelhoriasEquipadas(List<String> melhorias) {
+      if (melhorias.contains('banhado_a_ouro')) {
+        addItemBonus('diplomacia', 'Banhado a Ouro', 2);
+      }
+      if (melhorias.contains('cravejado_de_gemas')) {
+        addItemBonus('enganacao', 'Cravejado de Gemas', 2);
+      }
+      if (melhorias.contains('macabro')) {
+        addItemBonus('intimidacao', 'Macabro', 2);
+        addItemBonus('diplomacia', 'Macabro', -2);
+      }
+    }
+
+    if (armadura != null) {
+      aplicarMelhoriasEquipadas(ficha.armaduraMelhorias);
+      if (ficha.armaduraMelhorias.contains('selada')) {
+        addItemBonus('fortitude', 'Armadura Selada', 1);
+        addItemBonus('reflexos', 'Armadura Selada', 1);
+        addItemBonus('vontade', 'Armadura Selada', 1);
+      }
+    }
+    if (escudo != null) aplicarMelhoriasEquipadas(ficha.escudoMelhorias);
+    for (final a in ficha.armas.where((w) => w.equipado)) {
+      aplicarMelhoriasEquipadas(a.melhorias);
+    }
+    for (final item in ficha.itens) {
+      if (!item.equipado) continue;
+      aplicarMelhoriasEquipadas(item.melhorias);
+      final regras = _bonusPericiasItens[item.id];
+      if (regras == null) continue;
+      for (final (rotulo, periciaId, valor) in regras) {
+        addItemBonus(periciaId, rotulo, valor);
+      }
+    }
+
     final treinadas = <String>{
       ...ficha.periciasTreinadasIds,
       ...ficha.periciasOrigemIds,
       ...ficha.classes.expand((c) => c.periciasEscolhidasIds),
       ...hookResult.periciasTreinadasPorHook,
     };
-
-    final conds = ficha.condicoesAtivasIds.toSet();
-    final penalidadeMedo = conds.contains('apavorado')
-        ? -5
-        : (conds.contains('abalado') ? -2 : 0);
 
     final resultado = <String, PericiaCalculada>{};
     for (final pericia in periciasCatalogo) {
@@ -591,20 +912,35 @@ class CharacterCalculator {
         parcelas.add(p);
       }
 
+      for (final p
+          in bonusItensPorPericia[pericia.id] ?? const <ParcelaCalculo>[]) {
+        parcelas.add(p);
+      }
+
       if (pericia.armorPenalty && penArmadura > 0) {
         parcelas.add(
           ParcelaCalculo(rotulo: 'Pen. Armadura', valor: -penArmadura),
         );
-      }
-
-      if (penalidadeMedo != 0) {
+      } else if (!pericia.armorPenalty &&
+          penArmaduraSemProficiencia > 0 &&
+          (siglaAtrib == 'FOR' || siglaAtrib == 'DES')) {
         parcelas.add(
           ParcelaCalculo(
-            rotulo: conds.contains('apavorado') ? 'Apavorado' : 'Abalado',
-            valor: penalidadeMedo,
+            rotulo: 'Pen. Armadura (sem prof.)',
+            valor: -penArmaduraSemProficiencia,
           ),
         );
       }
+
+      parcelas.addAll(condResult.parcelasPericiasGlobais);
+      parcelas.addAll(
+        condResult.parcelasPericiasPorAtributo[siglaAtrib] ??
+            const <ParcelaCalculo>[],
+      );
+      parcelas.addAll(
+        condResult.parcelasPericiasEspecificas[pericia.id] ??
+            const <ParcelaCalculo>[],
+      );
 
       final manual = ficha.bonusManualPericias[pericia.id] ?? 0;
       if (manual != 0) {
@@ -632,7 +968,17 @@ class CharacterCalculator {
     'machado_anao',
   };
 
-  /// Calcula bônus de ataque e dano de uma arma considerando perícia, atributo, toggles e raça.
+  static const Set<String> _armasLeves = {
+    'adaga',
+    'espada_curta',
+    'foice',
+    'machadinha',
+    'manopla',
+    'ataque_desarmado',
+    'escudo_leve',
+  };
+
+  /// Calcula bônus de ataque e dano de uma arma considerando perícia, atributo, toggles, proficiência e Acuidade.
   AtaqueCalculado calcularAtaqueArma(
     PersonagemFicha ficha,
     FichaCalculada calc,
@@ -651,8 +997,39 @@ class CharacterCalculator {
     ];
 
     final modFor = calc.atributo('FOR');
+    final modDes = calc.atributo('DES');
+    final temAcuidade =
+        calc.poderes.any((p) => p.poder.id == 'acuidade_com_arma');
+    final usaAcuidade = !distancia &&
+        temAcuidade &&
+        (arma.isAgil || _armasLeves.contains(arma.id)) &&
+        modDes > modFor;
+
+    if (usaAcuidade) {
+      parcelasAtk.add(
+        ParcelaCalculo(
+          rotulo: 'Acuidade com Arma (DES)',
+          valor: modDes - modFor,
+        ),
+      );
+    }
+
+    final cat = arma.category.toLowerCase();
+    final proficiente = cat == 'simples' ||
+        calc.proficienciasArmas.contains(cat) ||
+        calc.proficienciasArmas.contains(arma.id);
+    if (!proficiente) {
+      parcelasAtk.add(
+        const ParcelaCalculo(rotulo: 'Sem proficiência', valor: -2),
+      );
+    }
+
     final parcelasDano = <ParcelaCalculo>[];
-    if ((!distancia || arma.usaForcaDano) && modFor != 0) {
+    if (usaAcuidade) {
+      if (modDes != 0) {
+        parcelasDano.add(ParcelaCalculo(rotulo: 'DES (Acuidade)', valor: modDes));
+      }
+    } else if ((!distancia || arma.usaForcaDano) && modFor != 0) {
       parcelasDano.add(ParcelaCalculo(rotulo: 'FOR', valor: modFor));
     }
 
@@ -677,6 +1054,43 @@ class CharacterCalculator {
       }
     }
 
+    parcelasAtk.addAll(calc.bonusAtaqueCondicoes);
+    if (!distancia) {
+      parcelasAtk.addAll(calc.bonusAtaqueCorpoACorpoCondicoes);
+    }
+    parcelasDano.addAll(calc.bonusDanoEfeitos);
+
+    var critParsed = DiceRollService.parsearCritico(arma.critical);
+    var margem = critParsed.margem;
+    var mult = critParsed.multiplicador;
+    if (item != null) {
+      if (item.melhorias.contains('certeira')) {
+        parcelasAtk.add(const ParcelaCalculo(rotulo: 'Certeira', valor: 1));
+      }
+      if (item.melhorias.contains('pungente')) {
+        parcelasAtk.add(const ParcelaCalculo(rotulo: 'Pungente', valor: 2));
+      }
+      if (item.melhorias.contains('cruel')) {
+        parcelasDano.add(const ParcelaCalculo(rotulo: 'Cruel', valor: 1));
+      }
+      if (item.melhorias.contains('atroz')) {
+        parcelasDano.add(const ParcelaCalculo(rotulo: 'Atroz', valor: 2));
+      }
+      if (item.materialEspecial == 'gelo_eterno') {
+        parcelasDano.add(
+          const ParcelaCalculo(rotulo: 'Gelo Eterno (Frio)', valor: 2),
+        );
+      }
+      if (item.melhorias.contains('precisa') ||
+          item.materialEspecial == 'mitral') {
+        margem = max(1, margem - 1);
+      }
+      if (item.melhorias.contains('macica')) {
+        mult += 1;
+      }
+    }
+    final criticoFormatado = '${margem < 20 ? '$margem/' : ''}x$mult';
+
     return AtaqueCalculado(
       armaId: arma.id,
       nome: arma.name,
@@ -689,7 +1103,7 @@ class CharacterCalculator {
         total: _somar(parcelasDano),
         parcelas: parcelasDano,
       ),
-      critico: arma.critical ?? 'x2',
+      critico: criticoFormatado,
       tipoDano: arma.damageType ?? '',
       alcance: arma.range,
       equipado: item?.equipado ?? true,
@@ -697,13 +1111,71 @@ class CharacterCalculator {
     );
   }
 
-  /// CD padrão de magias em T20: 10 + ½ nível + modificador do atributo-chave.
-  int calcularCdMagia(
+  /// CD de magias em T20 com breakdown: 10 + ½ nível + atributo-chave + esotéricos + poderes + manual.
+  ValorCalculado calcularCdMagia(
     PersonagemFicha ficha,
     FichaCalculada calc,
     String atributoChave,
-  ) =>
-      10 + (ficha.nivelTotal ~/ 2) + calc.atributo(atributoChave);
+  ) {
+    final parcelas = <ParcelaCalculo>[
+      const ParcelaCalculo(rotulo: 'Base', valor: 10),
+      ParcelaCalculo(rotulo: '½ Nível', valor: ficha.nivelTotal ~/ 2),
+      ParcelaCalculo(
+        rotulo: atributoChave,
+        valor: calc.atributo(atributoChave),
+      ),
+    ];
+
+    for (final item in ficha.itens) {
+      if (!item.equipado) continue;
+      if (item.id == 'varinha_arcana') {
+        parcelas.add(
+          const ParcelaCalculo(rotulo: 'Varinha Arcana', valor: 1),
+        );
+      } else if (item.id == 'cajado_arcano') {
+        parcelas.add(
+          const ParcelaCalculo(rotulo: 'Cajado Arcano', valor: 1),
+        );
+      } else if (item.id == 'tomo_hermetico') {
+        // ponytail: +2 CD geral até seleção de escola do Tomo Hermético na Etapa 2.2.
+        parcelas.add(
+          const ParcelaCalculo(rotulo: 'Tomo Hermético', valor: 2),
+        );
+      }
+      if (item.melhorias.contains('poderoso')) {
+        parcelas.add(
+          const ParcelaCalculo(rotulo: 'Esotérico Poderoso', valor: 1),
+        );
+      }
+      if (item.materialEspecial == 'mitral') {
+        parcelas.add(
+          const ParcelaCalculo(rotulo: 'Esotérico de Mitral', valor: 2),
+        );
+      }
+    }
+
+    if (calc.poderes.any((p) => p.poder.id == 'fortalecimento_arcano')) {
+      final nivelArcanista = ficha.classes
+          .where((c) => c.classeId == 'arcanista')
+          .fold<int>(0, (acc, c) => acc + c.nivel);
+      final pode4Circulo =
+          AprendizadoMagiaService.circuloMaximoClasse('arcanista', nivelArcanista) >= 4;
+      parcelas.add(
+        ParcelaCalculo(
+          rotulo: 'Fortalecimento Arcano',
+          valor: pode4Circulo ? 2 : 1,
+        ),
+      );
+    }
+
+    if (ficha.bonusManualCdMagia != 0) {
+      parcelas.add(
+        ParcelaCalculo(rotulo: 'Manual', valor: ficha.bonusManualCdMagia),
+      );
+    }
+
+    return ValorCalculado(total: _somar(parcelas), parcelas: parcelas);
+  }
 
   static int _somar(List<ParcelaCalculo> parcelas) =>
       parcelas.fold<int>(0, (acc, p) => acc + p.valor);

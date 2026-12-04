@@ -93,6 +93,31 @@ void main() {
       expect(restored.escolhasHooks['deformidade_pericias'], ['furtividade']);
       expect(restored.poderesAtivosToggles['ataque_poderoso'], isTrue);
       expect(restored.condicoesAtivasIds, ['abalado']);
+      expect(restored.pvTemporario, 0);
+      expect(restored.pmTemporario, 0);
+      expect(restored.punicaoDivinaAtiva, isFalse);
+
+      final comVitais = original.copyWith(
+        pvTemporario: 8,
+        pmTemporario: 3,
+        punicaoDivinaAtiva: true,
+        efeitosTemporarios: const [
+          EfeitoTemporarioFicha(
+            id: 'ef_1',
+            nome: 'Inspiração',
+            tipo: TipoEfeitoTemporario.buff,
+            modAtaque: 2,
+            modDano: 2,
+            modPericias: 2,
+          ),
+        ],
+      );
+      final restoredVitais = PersonagemFicha.fromJson(comVitais.toJson());
+      expect(restoredVitais.pvTemporario, 8);
+      expect(restoredVitais.pmTemporario, 3);
+      expect(restoredVitais.punicaoDivinaAtiva, isTrue);
+      expect(restoredVitais.efeitosTemporarios.single.nome, 'Inspiração');
+      expect(restoredVitais.efeitosTemporarios.single.modAtaque, 2);
     });
   });
 
@@ -320,6 +345,365 @@ void main() {
       );
       final calcLutador = await calculator.calcular(lutador);
       expect(calcLutador.poderes.any((p) => p.poder.id == 'briga'), isTrue);
+    });
+
+    test('Etapa 1.1: multiclasse não duplica atributo-chave em PM e Punição Divina suspende concedidos', () async {
+      // Bardo 1 (4 PM + CAR 3) + Paladino 1 (3 PM, mesmo CAR não soma 2x) = 10 PM
+      const bardoPaladino = PersonagemFicha(
+        id: 'bardo_paladino',
+        nome: 'Solarius',
+        racaId: 'humano',
+        divindadeId: 'marah',
+        poderesConcedidosIds: ['aura_de_paz'],
+        atributosBase: {'FOR': 1, 'DES': 1, 'CON': 1, 'INT': 0, 'SAB': 0, 'CAR': 3},
+        classes: [
+          NivelClasseFicha(classeId: 'bardo', nivel: 1),
+          NivelClasseFicha(classeId: 'paladino', nivel: 1),
+        ],
+      );
+      final calcNormal = await calculator.calcular(bardoPaladino);
+      expect(calcNormal.pmMax.total, 10);
+      expect(
+        calcNormal.poderes.any((p) => p.poder.id == 'aura_de_paz'),
+        isTrue,
+      );
+
+      final calcPunido = await calculator.calcular(
+        bardoPaladino.copyWith(punicaoDivinaAtiva: true),
+      );
+      expect(
+        calcPunido.poderes.any((p) => p.poder.id == 'aura_de_paz'),
+        isFalse,
+      );
+    });
+
+    test('Etapa 1.2: Caído, Petrificado, Sobrecarregado e Efeitos Temporários integrados', () async {
+      final espadas = (await compendium.listarArmas())
+          .firstWhere((a) => a.id == 'espada_longa');
+      final arco = (await compendium.listarArmas())
+          .firstWhere((a) => a.id == 'arco_curto');
+
+      const humanoCaido = PersonagemFicha(
+        id: 'humano_caido',
+        nome: 'Valeros',
+        racaId: 'humano',
+        atributosBase: {'FOR': 3, 'DES': 2, 'CON': 1, 'INT': 0, 'SAB': 0, 'CAR': 0},
+        classes: [
+          NivelClasseFicha(
+            classeId: 'guerreiro',
+            nivel: 1,
+            periciasEscolhidasIds: ['luta', 'pontaria'],
+          ),
+        ],
+        condicoesAtivasIds: ['caido'],
+      );
+      final calcCaido = await calculator.calcular(humanoCaido);
+      expect(calcCaido.defesa.total, 12); // Caído não altera Defesa base
+      expect(calcCaido.defesaCondicional['Corpo a corpo'], -5);
+      expect(calcCaido.defesaCondicional['À distância'], 5);
+      expect(calcCaido.deslocamentoEfetivoMetros, 1.5);
+
+      final atkEspada = calculator.calcularAtaqueArma(
+        humanoCaido,
+        calcCaido,
+        espadas,
+      );
+      final atkArco = calculator.calcularAtaqueArma(
+        humanoCaido,
+        calcCaido,
+        arco,
+      );
+      // Luta (3 + 2 = 5) - 5 Caído CaC = 0
+      expect(atkEspada.bonusAtaque.total, 0);
+      // Pontaria (2 + 2 = 4), sem penalidade de Caído
+      expect(atkArco.bonusAtaque.total, 4);
+
+      // Petrificado soma RD +8 e Sobrecarregado aplica +5 pen. armadura e -3m em Humano
+      final calcSobre = await calculator.calcular(
+        humanoCaido.copyWith(
+          condicoesAtivasIds: const ['petrificado', 'sobrecarregado'],
+          efeitosTemporarios: const [
+            EfeitoTemporarioFicha(
+              id: 'bencao',
+              nome: 'Bênção',
+              modAtaque: 2,
+              modDano: 3,
+              modDefesa: 2,
+              modRd: 2,
+            ),
+          ],
+        ),
+      );
+      expect(calcSobre.rdPadrao.total, 10); // +8 Petrificado + 2 Bênção
+      expect(calcSobre.penalidadeArmaduraTotal, 5);
+      expect(calcSobre.deslocamentoEfetivoMetros, 6.0); // 9 - 3 Sobrecarregado
+      // Defesa: 10 + 2 DES - 10 Indefeso (Petrificado) + 2 Bênção = 4
+      expect(calcSobre.defesa.total, 4);
+
+      final atkComBuff = calculator.calcularAtaqueArma(
+        humanoCaido,
+        calcSobre,
+        espadas,
+      );
+      expect(atkComBuff.bonusAtaque.total, 7); // 5 Luta + 2 Bênção
+      expect(atkComBuff.bonusDano.total, 6); // 3 FOR + 3 Bênção
+
+      // Anão é imune à redução de deslocamento de Sobrecarregado
+      final calcAnaoSobre = await calculator.calcular(
+        humanoCaido.copyWith(
+          racaId: 'anao',
+          condicoesAtivasIds: const ['sobrecarregado'],
+        ),
+      );
+      expect(calcAnaoSobre.deslocamentoEfetivoMetros, 6.0);
+    });
+
+    test('Etapa 1.3: Acuidade com Arma, penalidade -2 sem proficiência, atributo e RD manuais', () async {
+      final florete = (await compendium.listarArmas())
+          .firstWhere((a) => a.id == 'florete');
+      final espadaLonga = (await compendium.listarArmas())
+          .firstWhere((a) => a.id == 'espada_longa');
+
+      const ladino = PersonagemFicha(
+        id: 'ladino_acuidade',
+        nome: 'Vax',
+        racaId: 'humano',
+        atributosBase: {'FOR': 0, 'DES': 4, 'CON': 1, 'INT': 1, 'SAB': 0, 'CAR': 0},
+        classes: [
+          NivelClasseFicha(
+            classeId: 'ladino',
+            nivel: 1,
+            periciasEscolhidasIds: ['luta'],
+            poderesEscolhidosIds: ['acuidade_com_arma'],
+          ),
+        ],
+        bonusManualAtributos: {'DES': 1},
+        bonusManualRd: 3,
+        bonusManualRdTipada: {'fogo': 5},
+      );
+      final calcLadino = await calculator.calcular(ladino);
+      expect(calcLadino.atributo('DES'), 5);
+      expect(calcLadino.rdPadrao.total, 3);
+      expect(calcLadino.rdTipada['fogo']?.total, 5);
+
+      // Ladino NÃO tem proficiência com armas marciais (florete/espada longa): -2 sem proficiência
+      // Florete (ágil) com Acuidade: Luta (0 FOR + 2 Treino = 2) + 5 (DES-FOR) - 2 (sem prof) = 5; Dano +5 DES
+      final atkFlorete = calculator.calcularAtaqueArma(ladino, calcLadino, florete);
+      expect(atkFlorete.bonusAtaque.total, 5);
+      expect(atkFlorete.bonusDano.total, 5);
+
+      // Arcanista com Espada Longa (não ágil, sem proficiência): Luta 2 - 2 (sem prof) = 0
+      const mago = PersonagemFicha(
+        id: 'mago_sem_prof',
+        nome: 'Zed',
+        racaId: 'humano',
+        atributosBase: {'FOR': 0, 'DES': 4, 'CON': 0, 'INT': 3, 'SAB': 0, 'CAR': 0},
+        classes: [
+          NivelClasseFicha(
+            classeId: 'arcanista',
+            nivel: 1,
+            caminho: 'mago',
+            periciasEscolhidasIds: ['luta'],
+          ),
+        ],
+      );
+      final calcMago = await calculator.calcular(mago);
+      final atkEspadaMago = calculator.calcularAtaqueArma(mago, calcMago, espadaLonga);
+      expect(atkEspadaMago.bonusAtaque.total, 0);
+      expect(
+        atkEspadaMago.bonusAtaque.parcelas.any((p) => p.rotulo == 'Sem proficiência' && p.valor == -2),
+        isTrue,
+      );
+    });
+
+    test('Etapa 1.4: calcularCdMagia retorna ValorCalculado com esotéricos, Fortalecimento Arcano e manual', () async {
+      final mago = const PersonagemFicha(
+        id: 'mago_cd',
+        nome: 'Aelar',
+        racaId: 'humano',
+        atributosBase: {'FOR': 0, 'DES': 1, 'CON': 1, 'INT': 4, 'SAB': 0, 'CAR': 0},
+        classes: [
+          NivelClasseFicha(
+            classeId: 'arcanista',
+            nivel: 4,
+            caminho: 'mago',
+            poderesEscolhidosIds: ['fortalecimento_arcano'],
+          ),
+        ],
+        itens: [
+          ItemInventarioFicha(id: 'varinha_arcana', equipado: true),
+          ItemInventarioFicha(id: 'tomo_hermetico', equipado: true),
+        ],
+        bonusManualCdMagia: 1,
+      );
+      final calc = await calculator.calcular(mago);
+      final cd = calculator.calcularCdMagia(mago, calc, 'INT');
+      // 10 + 2 (1/2 nv 4) + 4 (INT) + 1 (Varinha) + 2 (Tomo) + 1 (Fortalecimento Arcano) + 1 (Manual) = 21
+      expect(cd.total, 21);
+      expect(cd.parcelas.any((p) => p.rotulo == 'Varinha Arcana' && p.valor == 1), isTrue);
+      expect(cd.parcelas.any((p) => p.rotulo == 'Tomo Hermético' && p.valor == 2), isTrue);
+      expect(cd.parcelas.any((p) => p.rotulo == 'Fortalecimento Arcano' && p.valor == 1), isTrue);
+      expect(cd.parcelas.any((p) => p.rotulo == 'Manual' && p.valor == 1), isTrue);
+    });
+
+    test('Etapa 2.1: penalidade sem proficiência em FOR/DES e bônus de itens equipados', () async {
+      // Arcanista NÃO tem proficiência com armadura leve (`couro_batido` pen -1)
+      // Furtividade sofre -1 (Pen. Armadura), Atletismo/Reflexos sofrem -1 (sem prof.), Vontade não sofre.
+      const magoArmado = PersonagemFicha(
+        id: 'mago_armado',
+        nome: 'Kael',
+        racaId: 'humano',
+        atributosBase: {'FOR': 1, 'DES': 2, 'CON': 0, 'INT': 3, 'SAB': 1, 'CAR': 0},
+        classes: [NivelClasseFicha(classeId: 'arcanista', nivel: 1, caminho: 'mago')],
+        armaduraId: 'couro_batido',
+        itens: [
+          ItemInventarioFicha(id: 'bandana', equipado: true),
+          ItemInventarioFicha(id: 'farrapos_de_ermitao', equipado: true),
+          ItemInventarioFicha(id: 'casaco_longo', equipado: true),
+        ],
+      );
+      final calc = await calculator.calcular(magoArmado);
+      // Furtividade: 2 DES - 3 (1 couro + 2 casaco longo) = -1 (sem duplicar sem prof.)
+      expect(calc.pericia('furtividade')!.total, -1);
+      // Atletismo (FOR 1): 1 - 1 sem prof = 0 (Casaco Longo só afeta perícias armorPenalty)
+      expect(calc.pericia('atletismo')!.total, 0);
+      // Reflexos (DES 2): 2 - 1 sem prof = 1
+      expect(calc.pericia('reflexos')!.total, 1);
+      // Vontade (SAB 1): sem penalidade
+      expect(calc.pericia('vontade')!.total, 1);
+      // Itens: Bandana (+1 Intimidação), Farrapos (+2 Adestramento, -2 Diplomacia)
+      expect(calc.pericia('intimidacao')!.total, 1);
+      expect(calc.pericia('adestramento')!.total, 2);
+      expect(calc.pericia('diplomacia')!.total, -2);
+    });
+
+    test('Etapa 2.2: carga automática, sobrecarga + armadura pesada, melhorias, materiais e Tibares', () async {
+      final espadaLonga = (await compendium.listarArmas())
+          .firstWhere((a) => a.id == 'espada_longa');
+
+      // 1. Humano FOR 0 (carga max 10) com armadura completa (5 esp.) + mochila com 6 cordas (1 esp cada = 6 -> 11 total)
+      // Deslocamento: 9 - 3 (Armadura Pesada) - 3 (Sobrecarregado) = 3m!
+      const tanqueSobrecarregado = PersonagemFicha(
+        id: 'tanque_carga',
+        nome: 'Balthazar',
+        racaId: 'humano',
+        atributosBase: {'FOR': 0, 'DES': 3, 'CON': 1, 'INT': 0, 'SAB': 0, 'CAR': 0},
+        classes: [
+          NivelClasseFicha(
+            classeId: 'guerreiro',
+            nivel: 1,
+            periciasEscolhidasIds: ['luta'],
+          ),
+        ],
+        armaduraId: 'armadura_completa',
+        armaduraMelhorias: ['reforcada'],
+        armaduraMaterial: 'mitral',
+        escudoId: 'escudo_pesado',
+        escudoMaterial: 'adamante',
+        armas: [
+          ItemInventarioFicha(
+            id: 'espada_longa',
+            melhorias: ['certeira', 'cruel', 'precisa', 'macica'],
+            materialEspecial: 'gelo_eterno',
+          ),
+        ],
+        itens: [
+          ItemInventarioFicha(id: 'corda', quantidade: 6, equipado: false),
+          ItemInventarioFicha(
+            id: 'varinha_arcana',
+            equipado: true,
+            melhorias: ['poderoso', 'vigilante', 'canalizador'],
+          ),
+        ],
+        tibaresCobre: 15,
+        tibares: 10,
+        tibaresOuro: 2,
+      );
+
+      final calc = await calculator.calcular(tanqueSobrecarregado);
+      expect(calc.sobrecarregadoPorCarga, isTrue);
+      expect(calc.deslocamentoEfetivoMetros, 3.0);
+      // Defesa: 10 + 2 (DES limitado a +2 pelo Mitral!) + 10 Completa + 1 Reforçada + 2 Escudo Pesado + 2 Vigilante = 27
+      expect(calc.defesa.total, 27);
+      // RD: +2 Adamante do escudo
+      expect(calc.rdPadrao.total, 2);
+      // Tibares: 10 + 1.5 + 20 = 31.5
+      expect(tanqueSobrecarregado.totalEmTibares, 31.5);
+
+      // Ataque com melhorias: Luta (0 FOR + 2 treino) + 1 Certeira = 3; Dano +1 Cruel + 2 Gelo Eterno = +3; Crítico 19/x2 -> 18/x3
+      final atk = calculator.calcularAtaqueArma(
+        tanqueSobrecarregado,
+        calc,
+        espadaLonga,
+        item: tanqueSobrecarregado.armas.single,
+      );
+      expect(atk.bonusAtaque.total, 3);
+      expect(atk.bonusDano.total, 3);
+      expect(atk.critico, '18/x3');
+
+      // CD de magia com Varinha (+1) + Poderoso (+1) = +2 sobre 10
+      final cd = calculator.calcularCdMagia(tanqueSobrecarregado, calc, 'INT');
+      expect(cd.total, 12);
+
+      // Anão sobrecarregado com armadura completa mantém deslocamento 6m (imune)
+      final calcAnao = await calculator.calcular(
+        tanqueSobrecarregado.copyWith(racaId: 'anao'),
+      );
+      expect(calcAnao.deslocamentoEfetivoMetros, 6.0);
+    });
+
+    test('Etapa 2.3: proficiências apenas da classe inicial + extras, e sentidos raciais/poderes', () async {
+      final espadaLonga = (await compendium.listarArmas())
+          .firstWhere((a) => a.id == 'espada_longa');
+
+      // Arcanista (inicial) + Guerreiro (multiclasse): não ganha Armaduras Leves, Marciais nem Escudos
+      const arcanistaMulti = PersonagemFicha(
+        id: 'multi_arcanista',
+        nome: 'Zeldris',
+        racaId: 'humano',
+        atributosBase: {'FOR': 2, 'DES': 1, 'CON': 0, 'INT': 3, 'SAB': 0, 'CAR': 0},
+        classes: [
+          NivelClasseFicha(classeId: 'arcanista', nivel: 1),
+          NivelClasseFicha(classeId: 'guerreiro', nivel: 1, periciasEscolhidasIds: ['luta']),
+        ],
+      );
+
+      final calcArc = await calculator.calcular(arcanistaMulti);
+      expect(calcArc.proficiencias, contains('Armas Simples'));
+      expect(calcArc.proficiencias, isNot(contains('Armaduras Leves')));
+      expect(calcArc.proficiencias, isNot(contains('Armas Marciais')));
+      expect(calcArc.proficiencias, isNot(contains('Escudos')));
+      expect(calcArc.sentidos, contains('Visão normal'));
+
+      final atkSemProf = calculator.calcularAtaqueArma(arcanistaMulti, calcArc, espadaLonga);
+      expect(atkSemProf.bonusAtaque.total, 3); // FOR 2 + 1/2 Nível(2)=1 + Luta 2 - 2 não proficiente
+
+      // Proficiência extra em Armas Marciais remove penalidade de ataque
+      final comExtra = arcanistaMulti.copyWith(proficienciasExtras: ['Armas Marciais']);
+      final calcComExtra = await calculator.calcular(comExtra);
+      expect(calcComExtra.proficiencias, contains('Armas Marciais'));
+      expect(calculator.calcularAtaqueArma(comExtra, calcComExtra, espadaLonga).bonusAtaque.total, 5);
+
+      // Guerreiro (inicial) + Arcanista: mantém proficiências de Guerreiro
+      const guerreiroMulti = PersonagemFicha(
+        id: 'multi_guerreiro',
+        nome: 'Kael',
+        racaId: 'anao',
+        atributosBase: {'FOR': 2, 'DES': 0, 'CON': 2, 'INT': 1, 'SAB': 0, 'CAR': 0},
+        classes: [
+          NivelClasseFicha(classeId: 'guerreiro', nivel: 1),
+          NivelClasseFicha(classeId: 'arcanista', nivel: 1),
+        ],
+      );
+      final calcGuerreiro = await calculator.calcular(guerreiroMulti);
+      expect(calcGuerreiro.proficiencias, containsAll(['Armas Marciais', 'Armaduras Pesadas', 'Escudos']));
+      expect(calcGuerreiro.sentidos, contains('Visão no escuro'));
+
+      // Elfo -> Visão na penumbra; poder Faro -> sentido Faro
+      final calcElfo = await calculator.calcular(
+        arcanistaMulti.copyWith(racaId: 'elfo', poderesExtrasIds: ['faro']),
+      );
+      expect(calcElfo.sentidos, containsAll(['Visão na penumbra', 'Faro']));
     });
   });
 }

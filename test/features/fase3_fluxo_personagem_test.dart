@@ -5,6 +5,7 @@ import 'package:sabio_de_arton/core/database/compendium_database.dart';
 import 'package:sabio_de_arton/core/rules/character_calculator.dart';
 import 'package:sabio_de_arton/core/rules/models/personagem_ficha.dart';
 import 'package:sabio_de_arton/core/rules/prerequisite_validator.dart';
+import 'package:sabio_de_arton/core/rules/vital_resources_service.dart';
 import 'package:sabio_de_arton/data/compendium/compendium_repository.dart';
 import 'package:sabio_de_arton/data/storage/personagem_storage_repository.dart';
 import 'package:sabio_de_arton/features/character_creation/wizard_cubit.dart';
@@ -716,5 +717,388 @@ void main() {
     expect(fichaCubit.state.ficha.armas.single.equipado, isFalse);
 
     await fichaCubit.close();
+  });
+
+  test('Lote 6: FichaCubit subirNivel e multiclasse', () async {
+    final ficha = PersonagemFicha(
+      id: 'ficha_lvl',
+      nome: 'Valen',
+      racaId: 'humano',
+      atributosBase: const {'FOR': 3, 'DES': 1, 'CON': 2, 'INT': 2, 'SAB': 0, 'CAR': 0},
+      classes: const [
+        NivelClasseFicha(
+          classeId: 'guerreiro',
+          nivel: 1,
+          periciasEscolhidasIds: ['luta'],
+        ),
+      ],
+    );
+
+    final cubit = FichaCubit(
+      fichaInicial: ficha,
+      compendium: compendium,
+      calculator: calculator,
+      storage: storage,
+    );
+    await cubit.carregar();
+
+    // Sobe na mesma classe (Guerreiro 1 -> 2)
+    await cubit.subirNivel(classeId: 'guerreiro');
+    expect(cubit.state.ficha.nivelTotal, 2);
+    expect(cubit.state.ficha.classes.single.nivel, 2);
+
+    // Multiclasse para Arcanista (nível 1) com magia e perícia
+    await cubit.subirNivel(
+      classeId: 'arcanista',
+      magiaId: 'seta_infalivel',
+      periciasMulticlasseIds: const ['misticismo'],
+    );
+    expect(cubit.state.ficha.nivelTotal, 3);
+    expect(cubit.state.ficha.classes.length, 2);
+    expect(cubit.state.ficha.magiasConhecidasIds, contains('seta_infalivel'));
+    expect(
+      cubit.state.ficha.classes.last.periciasEscolhidasIds,
+      contains('misticismo'),
+    );
+
+    await cubit.close();
+  });
+
+  test('Etapa 1.1: FichaCubit PV/PM temporários, descanso oficial e punição divina', () async {
+    const ficha = PersonagemFicha(
+      id: 'ficha_vitais_1',
+      nome: 'Kaelen',
+      racaId: 'humano',
+      divindadeId: 'khalmyr',
+      poderesConcedidosIds: ['aura_de_paz'],
+      atributosBase: {'FOR': 2, 'DES': 1, 'CON': 2, 'INT': 0, 'SAB': 2, 'CAR': 1},
+      classes: [NivelClasseFicha(classeId: 'clerigo', nivel: 4)],
+    );
+
+    final cubit = FichaCubit(
+      fichaInicial: ficha,
+      compendium: compendium,
+      calculator: calculator,
+      storage: storage,
+    );
+    await cubit.carregar();
+
+    // Clérigo Nv 4 + CON 2 -> PV máx = 16 + 3*4 + 4*2 = 36; PM máx = 4*5 + 2 SAB = 22
+    expect(cubit.state.calculada?.pvMax.total, 36);
+    expect(cubit.state.calculada?.pmMax.total, 22);
+
+    // PV temporário absorve dano antes do PV atual
+    await cubit.definirPvTemporario(5);
+    await cubit.ajustarPv(-8);
+    expect(cubit.state.pvTemporario, 0);
+    expect(cubit.state.pvAtual, 33);
+
+    // PM temporário absorve gasto manual antes do PM atual
+    await cubit.definirPmTemporario(4);
+    await cubit.gastarPmManual('Curar Ferimentos', 6);
+    expect(cubit.state.pmTemporario, 0);
+    expect(cubit.state.pmAtual, 20);
+
+    // Descanso Normal no nível 4 recupera +4 PV (até 36) e +4 PM (até 22) e zera temporários
+    await cubit.ajustarPv(-10); // PV 23
+    await cubit.definirPvTemporario(3);
+    await cubit.descansar(CondicaoDescanso.normal);
+    expect(cubit.state.pvAtual, 27);
+    expect(cubit.state.pmAtual, 22);
+    expect(cubit.state.pvTemporario, 0);
+
+    // Punição Divina zera PM, bloqueia recuperação e suspende poder concedido
+    await cubit.alternarPunicaoDivina();
+    expect(cubit.state.punicaoDivinaAtiva, isTrue);
+    expect(cubit.state.pmAtual, 0);
+    expect(
+      cubit.state.calculada!.poderes.any((p) => p.poder.id == 'aura_de_paz'),
+      isFalse,
+    );
+    await cubit.descansar(CondicaoDescanso.normal);
+    expect(cubit.state.pmAtual, 0);
+    expect(cubit.state.pvAtual, 31);
+
+    // Revogar reativa poderes concedidos e permite recuperar PM
+    await cubit.alternarPunicaoDivina();
+    expect(cubit.state.punicaoDivinaAtiva, isFalse);
+    expect(
+      cubit.state.calculada!.poderes.any((p) => p.poder.id == 'aura_de_paz'),
+      isTrue,
+    );
+    await cubit.ajustarPm(5);
+    expect(cubit.state.pmAtual, 5);
+
+    await cubit.close();
+  });
+
+  test('Etapa 1.2: FichaCubit escalonamento de condição, Alquebrado (+1 PM) e EfeitoTemporarioFicha', () async {
+    const ficha = PersonagemFicha(
+      id: 'ficha_cond_1',
+      nome: 'Lyra',
+      racaId: 'humano',
+      atributosBase: {'FOR': 1, 'DES': 2, 'CON': 1, 'INT': 0, 'SAB': 2, 'CAR': 0},
+      classes: [NivelClasseFicha(classeId: 'clerigo', nivel: 3)],
+      armas: [ItemInventarioFicha(id: 'maca')],
+    );
+
+    final cubit = FichaCubit(
+      fichaInicial: ficha,
+      compendium: compendium,
+      calculator: calculator,
+      storage: storage,
+    );
+    await cubit.carregar();
+
+    final periciaAntes = cubit.state.calculada!.pericia('vontade')!.total;
+    await cubit.alternarCondicao('abalado');
+    expect(cubit.state.calculada!.pericia('vontade')!.total, periciaAntes - 2);
+    expect(cubit.proximaEscalacaoCondicao('abalado'), 'apavorado');
+
+    await cubit.escalonarCondicao('abalado', 'apavorado');
+    expect(cubit.state.ficha.condicoesAtivasIds, ['apavorado']);
+    expect(cubit.state.calculada!.pericia('vontade')!.total, periciaAntes - 5);
+
+    // Alquebrado adiciona +1 PM no custo de gastos manuais
+    await cubit.alternarCondicao('alquebrado');
+    expect(cubit.state.calculada!.bonusCustoPmCondicoes, 1);
+    final pmAntes = cubit.state.pmAtual;
+    await cubit.gastarPmManual('Curar Ferimentos', 1);
+    expect(cubit.state.pmAtual, pmAntes - 2);
+
+    // CRUD + persistência de efeito temporário da mesa
+    const efeito = EfeitoTemporarioFicha(
+      id: 'ef_mesa_1',
+      nome: 'Escudo da Fé',
+      tipo: TipoEfeitoTemporario.buff,
+      modDefesa: 2,
+    );
+    final defAntes = cubit.state.calculada!.defesa.total;
+    await cubit.adicionarEfeitoTemporario(efeito);
+    expect(cubit.state.calculada!.defesa.total, defAntes + 2);
+
+    await cubit.alternarEfeitoTemporario('ef_mesa_1');
+    expect(cubit.state.calculada!.defesa.total, defAntes);
+
+    await cubit.alternarEfeitoTemporario('ef_mesa_1');
+    expect(cubit.state.calculada!.defesa.total, defAntes + 2);
+
+    await cubit.atualizarEfeitoTemporario(efeito.copyWith(modDefesa: 4));
+    expect(cubit.state.calculada!.defesa.total, defAntes + 4);
+
+    final recarregado = await storage.obterPorId('ficha_cond_1');
+    expect(recarregado?.efeitosTemporarios.single.modDefesa, 4);
+
+    await cubit.removerEfeitoTemporario('ef_mesa_1');
+    expect(cubit.state.ficha.efeitosTemporarios, isEmpty);
+
+    await cubit.close();
+  });
+
+  test('Etapa 1.4: FichaCubit grimório, CD detalhada, adicionar/remover magia e lançamento', () async {
+    const ficha = PersonagemFicha(
+      id: 'ficha_grim_1',
+      nome: 'Zeph',
+      racaId: 'humano',
+      atributosBase: {'FOR': 0, 'DES': 1, 'CON': 1, 'INT': 3, 'SAB': 0, 'CAR': 0},
+      classes: [NivelClasseFicha(classeId: 'arcanista', nivel: 5, caminho: 'mago')],
+      magiasConhecidasIds: ['seta_infalivel'],
+    );
+
+    final cubit = FichaCubit(
+      fichaInicial: ficha,
+      compendium: compendium,
+      calculator: calculator,
+      storage: storage,
+    );
+    await cubit.carregar();
+
+    // CD INT = 10 + 2 (1/2 nv 5) + 3 INT = 15
+    expect(cubit.state.cdMagias['INT']?.total, 15);
+    await cubit.ajustarBonusManualCdMagia(2);
+    expect(cubit.state.cdMagias['INT']?.total, 17);
+
+    // Adiciona Bola de Fogo (3 PM no 2º círculo) e lança
+    await cubit.adicionarMagia('bola_de_fogo');
+    expect(cubit.state.ficha.magiasConhecidasIds, contains('bola_de_fogo'));
+    expect(
+      cubit.state.magiasConhecidas.any((m) => m.id == 'bola_de_fogo'),
+      isTrue,
+    );
+
+    final bola = cubit.state.magiasConhecidas
+        .firstWhere((m) => m.id == 'bola_de_fogo');
+    final pmAntes = cubit.state.pmAtual;
+    await cubit.lancarMagia(bola, 3);
+    expect(cubit.state.pmAtual, pmAntes - 3);
+
+    // Lançamento como Truque (0 PM) não gasta PM
+    await cubit.lancarMagia(bola, 0);
+    expect(cubit.state.pmAtual, pmAntes - 3);
+
+    // Remoção de magia
+    await cubit.removerMagia('bola_de_fogo');
+    expect(cubit.state.ficha.magiasConhecidasIds, isNot(contains('bola_de_fogo')));
+
+    await cubit.close();
+  });
+
+  test('Etapa 2.1: FichaCubit alternarTreinoPericia protege perícia inicial e alterna livre', () async {
+    const ficha = PersonagemFicha(
+      id: 'ficha_per_1',
+      nome: 'Bryn',
+      racaId: 'humano',
+      origemId: 'acolito',
+      periciasOrigemIds: ['cura'],
+      atributosBase: {'FOR': 2, 'DES': 1, 'CON': 1, 'INT': 1, 'SAB': 1, 'CAR': 0},
+      classes: [
+        NivelClasseFicha(
+          classeId: 'guerreiro',
+          nivel: 1,
+          periciasEscolhidasIds: ['luta'],
+        ),
+      ],
+    );
+
+    final cubit = FichaCubit(
+      fichaInicial: ficha,
+      compendium: compendium,
+      calculator: calculator,
+      storage: storage,
+    );
+    await cubit.carregar();
+
+    // Perícia livre: Atletismo começa sem treino (2), alternar -> treinada (+4), alternar -> volta (2)
+    expect(cubit.periciaEhObrigatoria('atletismo'), isFalse);
+    expect(cubit.state.calculada!.pericia('atletismo')!.total, 2);
+    await cubit.alternarTreinoPericia('atletismo');
+    expect(cubit.state.calculada!.pericia('atletismo')!.treinada, isTrue);
+    expect(cubit.state.calculada!.pericia('atletismo')!.total, 4);
+    await cubit.alternarTreinoPericia('atletismo');
+    expect(cubit.state.calculada!.pericia('atletismo')!.treinada, isFalse);
+
+    // Perícia inicial da classe/origem permanece protegida
+    expect(cubit.periciaEhObrigatoria('luta'), isTrue);
+    expect(cubit.periciaEhObrigatoria('cura'), isTrue);
+    await cubit.alternarTreinoPericia('luta');
+    expect(cubit.state.calculada!.pericia('luta')!.treinada, isTrue);
+    expect(cubit.state.mensagemFeedback, contains('não pode ser destreinada'));
+
+    await cubit.close();
+  });
+
+  test('Etapa 2.2: FichaCubit CRUD completo de inventário, melhorias, 4 vestidos, moedas e deslocamento', () async {
+    const ficha = PersonagemFicha(
+      id: 'ficha_inv_1',
+      nome: 'Garrick',
+      racaId: 'humano',
+      atributosBase: {'FOR': 2, 'DES': 2, 'CON': 1, 'INT': 0, 'SAB': 0, 'CAR': 0},
+      classes: [NivelClasseFicha(classeId: 'guerreiro', nivel: 1)],
+    );
+
+    final cubit = FichaCubit(
+      fichaInicial: ficha,
+      compendium: compendium,
+      calculator: calculator,
+      storage: storage,
+    );
+    await cubit.carregar();
+
+    // Armas + melhorias/material + remoção
+    await cubit.adicionarArma('espada_longa');
+    expect(cubit.state.ataques.length, 1);
+    await cubit.atualizarMelhoriasArma(0, ['certeira'], material: 'mitral');
+    expect(cubit.state.ataques.single.melhorias, ['certeira']);
+    expect(cubit.state.ataques.single.critico, '18/x2');
+
+    await cubit.removerArma(0);
+    expect(cubit.state.ataques, isEmpty);
+
+    // Armadura pesada (Brunea) com Adamante -> +5 RD + limpeza com limparArmadura
+    await cubit.selecionarArmadura('brunea', melhorias: ['ajustada'], material: 'adamante');
+    expect(cubit.state.armaduraEquipada?.id, 'brunea');
+    expect(cubit.state.calculada?.rdPadrao.total, 5);
+    await cubit.selecionarArmadura(null);
+    expect(cubit.state.armaduraEquipada, isNull);
+
+    // Escudo + limpeza com limparEscudo
+    await cubit.selecionarEscudo('escudo_leve');
+    expect(cubit.state.escudoEquipado?.id, 'escudo_leve');
+    await cubit.selecionarEscudo(null);
+    expect(cubit.state.escudoEquipado, isNull);
+
+    // 4 itens vestidos -> 5º gera aviso mas permite equipar
+    for (final vest in [
+      'bandana',
+      'capa_pesada',
+      'gorro_de_ervas',
+      'tabardo',
+      'luva_de_pelica',
+    ]) {
+      await cubit.adicionarItem(vest);
+    }
+    expect(cubit.state.calculada?.itensVestidosCount, 5);
+    await cubit.alternarEquipadoItem(4); // desequipa
+    expect(cubit.state.calculada?.itensVestidosCount, 4);
+    await cubit.alternarEquipadoItem(4); // reequipa excedendo 4 -> aviso
+    expect(cubit.state.mensagemFeedback, contains('4 itens vestidos'));
+
+    // Moedas TC / T$ / TO e deslocamento manual
+    await cubit.definirMoedas(tc: 5, ts: 20, to: 3);
+    expect(cubit.state.ficha.totalEmTibares, 50.5);
+    await cubit.ajustarBonusManualDeslocamento(3);
+    expect(cubit.state.calculada?.deslocamentoEfetivoMetros, 12.0);
+
+    await cubit.close();
+  });
+
+  test('Etapa 2.3: FichaCubit resolverEscolhaHook, proficienciasExtras e poderesExtras', () async {
+    const ficha = PersonagemFicha(
+      id: 'ficha_poderes_1',
+      nome: 'Valeria',
+      racaId: 'humano',
+      atributosBase: {'FOR': 1, 'DES': 2, 'CON': 1, 'INT': 0, 'SAB': 1, 'CAR': 1},
+      classes: [NivelClasseFicha(classeId: 'guerreiro', nivel: 1)],
+    );
+
+    final cubit = FichaCubit(
+      fichaInicial: ficha,
+      compendium: compendium,
+      calculator: calculator,
+      storage: storage,
+    );
+    await cubit.carregar();
+
+    // Humano Versátil gera pendências versatil_slot_1 e versatil_slot_2
+    expect(
+      cubit.state.calculada?.escolhasPendentes
+          .firstWhere((e) => e.id == 'versatil_slot_1')
+          .resolvida,
+      isFalse,
+    );
+    await cubit.resolverEscolhaHook('versatil_pericia_1', 'percepcao');
+    expect(cubit.state.ficha.escolhasHooks['versatil_pericia_1'], 'percepcao');
+    expect(cubit.state.calculada?.pericia('percepcao')?.treinada, isTrue);
+    expect(
+      cubit.state.calculada?.escolhasPendentes
+          .firstWhere((e) => e.id == 'versatil_slot_1')
+          .resolvida,
+      isTrue,
+    );
+
+    // Proficiências extras
+    await cubit.adicionarProficienciaExtra('Armas Exóticas');
+    expect(cubit.state.ficha.proficienciasExtras, ['Armas Exóticas']);
+    expect(cubit.state.calculada?.proficiencias, contains('Armas Exóticas'));
+    await cubit.removerProficienciaExtra('Armas Exóticas');
+    expect(cubit.state.ficha.proficienciasExtras, isEmpty);
+
+    // Poderes extras
+    await cubit.adicionarPoderExtra('esquiva');
+    expect(cubit.state.ficha.poderesExtrasIds, contains('esquiva'));
+    await cubit.removerPoderExtra('esquiva');
+    expect(cubit.state.ficha.poderesExtrasIds, isNot(contains('esquiva')));
+
+    await cubit.close();
   });
 }

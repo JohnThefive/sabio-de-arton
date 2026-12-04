@@ -110,6 +110,23 @@ class PericiaCalculada {
   String get totalFormatado => total >= 0 ? '+$total' : '$total';
 }
 
+/// Lembrete situacional ou condicional exibido na ficha quando uma condição/efeito está ativo.
+class AvisoSituacional {
+  final String origemId;
+  final String titulo;
+  final String resumo;
+  final Map<String, int> defesaCondicional;
+  final String categoria;
+
+  const AvisoSituacional({
+    required this.origemId,
+    required this.titulo,
+    required this.resumo,
+    this.defesaCondicional = const {},
+    this.categoria = 'condicao',
+  });
+}
+
 /// Snapshot determinístico completo da ficha calculada — consumido por UI, Arena e IA.
 class FichaCalculada {
   final Map<String, ValorCalculado> atributos;
@@ -117,6 +134,7 @@ class FichaCalculada {
   final ValorCalculado pmMax;
   final ValorCalculado defesa;
   final ValorCalculado deslocamentoMetros;
+  final double? _deslocamentoEfetivoMetros;
   final ValorCalculado cargaMaxima;
   final ValorCalculado rdPadrao;
   final Map<String, ValorCalculado> rdTipada;
@@ -131,12 +149,27 @@ class FichaCalculada {
   final List<PendingChoice> escolhasPendentes;
   final List<CombatToggleAction> togglesCombate;
 
+  final List<AvisoSituacional> avisosAtivos;
+  final int bonusCustoPmCondicoes;
+  final Map<String, int> defesaCondicional;
+  final Set<String> condicoesEfetivasIds;
+  final List<ParcelaCalculo> bonusAtaqueCondicoes;
+  final List<ParcelaCalculo> bonusAtaqueCorpoACorpoCondicoes;
+  final List<ParcelaCalculo> bonusDanoEfeitos;
+  final Set<String> proficienciasArmas;
+  final double cargaAtual;
+  final bool sobrecarregadoPorCarga;
+  final int itensVestidosCount;
+  final Set<String> proficiencias;
+  final List<String> sentidos;
+
   const FichaCalculada({
     required this.atributos,
     required this.pvMax,
     required this.pmMax,
     required this.defesa,
     required this.deslocamentoMetros,
+    double? deslocamentoEfetivoMetros,
     required this.cargaMaxima,
     required this.rdPadrao,
     this.rdTipada = const {},
@@ -148,7 +181,23 @@ class FichaCalculada {
     required this.poderes,
     required this.escolhasPendentes,
     required this.togglesCombate,
-  });
+    this.avisosAtivos = const [],
+    this.bonusCustoPmCondicoes = 0,
+    this.defesaCondicional = const {},
+    this.condicoesEfetivasIds = const {},
+    this.bonusAtaqueCondicoes = const [],
+    this.bonusAtaqueCorpoACorpoCondicoes = const [],
+    this.bonusDanoEfeitos = const [],
+    this.proficienciasArmas = const {'simples'},
+    this.cargaAtual = 0.0,
+    this.sobrecarregadoPorCarga = false,
+    this.itensVestidosCount = 0,
+    this.proficiencias = const {},
+    this.sentidos = const [],
+  }) : _deslocamentoEfetivoMetros = deslocamentoEfetivoMetros;
+
+  double get deslocamentoEfetivoMetros =>
+      _deslocamentoEfetivoMetros ?? deslocamentoMetros.total.toDouble();
 
   int atributo(String sigla) => atributos[sigla]?.total ?? 0;
 

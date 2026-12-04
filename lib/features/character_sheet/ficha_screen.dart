@@ -1,16 +1,21 @@
 import 'dart:io';
-import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
+import '../../core/rules/aprendizado_magia_service.dart';
+import '../../core/rules/condition_engine.dart';
+import '../../core/rules/dice_roll_service.dart';
 import '../../core/rules/models/calculo_models.dart';
 import '../../core/rules/regras_atributos.dart';
-import '../../data/compendium/models/compendium_models.dart';
 import '../../design/components/t20_components.dart';
-import '../../design/theme/t20_theme.dart';
 import '../../design/theme/t20_tokens.dart';
 import 'ficha_cubit.dart';
+import 'widgets/ficha_condicoes_sheet.dart';
+import 'widgets/ficha_grimorio_widgets.dart';
+import 'widgets/ficha_inventario_widgets.dart';
+import 'widgets/ficha_poderes_tab.dart';
+import 'widgets/ficha_vitais_modals.dart';
 
 class FichaScreen extends StatefulWidget {
   const FichaScreen({super.key});
@@ -23,12 +28,12 @@ class _FichaScreenState extends State<FichaScreen> {
   int _abaAtual = 0;
   String _buscaPericia = '';
   bool _somenteTreinadas = false;
-  final _random = Random();
 
   void _mostrarBreakdown(
     BuildContext context, {
     required String titulo,
     required ValorCalculado valor,
+    Map<String, int> defesaCondicional = const {},
   }) {
     final tt = Theme.of(context).textTheme;
     showModalBottomSheet<void>(
@@ -64,6 +69,31 @@ class _FichaScreenState extends State<FichaScreen> {
                     ],
                   ),
                 ),
+              if (defesaCondicional.isNotEmpty) ...[
+                const SizedBox(height: T20Space.sm),
+                const Divider(),
+                const SizedBox(height: T20Space.xs),
+                Text('Defesa situacional', style: tt.titleSmall),
+                const SizedBox(height: T20Space.xs),
+                for (final entry in defesaCondicional.entries)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: T20Space.xs),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(entry.key, style: tt.bodyMedium),
+                        Text(
+                          '${valor.total + entry.value} (${entry.value >= 0 ? '+${entry.value}' : entry.value})',
+                          style: tt.titleSmall?.copyWith(
+                            color: entry.value < 0
+                                ? ctx.t20.aviso
+                                : ctx.t20.sucesso,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
             ],
           ),
         ),
@@ -71,208 +101,299 @@ class _FichaScreenState extends State<FichaScreen> {
     );
   }
 
-  void _abrirModalRecursoVital(
+  void _rolarAtributo(
     BuildContext context, {
-    required String titulo,
-    required int atual,
-    required ValorCalculado valorMax,
-    required Future<void> Function(int delta) onAplicarDelta,
-  }) {
-    final tt = Theme.of(context).textTheme;
-    final ctrl = TextEditingController();
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (ctx) => Padding(
-        padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
-        child: SafeArea(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(T20Space.lg),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(titulo, style: tt.headlineSmall),
-                    Text(
-                      '$atual / ${valorMax.total}',
-                      style: tt.titleLarge?.copyWith(color: ctx.t20.destaque),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: T20Space.md),
-                Wrap(
-                  spacing: T20Space.xs,
-                  runSpacing: T20Space.xs,
-                  children: [
-                    for (final d in const [-10, -5, -1, 1, 5, 10])
-                      ActionChip(
-                        label: Text(d > 0 ? '+$d' : '$d'),
-                        onPressed: () {
-                          Navigator.of(ctx).pop();
-                          onAplicarDelta(d);
-                        },
-                      ),
-                  ],
-                ),
-                const SizedBox(height: T20Space.md),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: ctrl,
-                        keyboardType: const TextInputType.numberWithOptions(
-                          signed: true,
-                        ),
-                        decoration: const InputDecoration(
-                          labelText: 'Valor (ex.: -12 ou +8)',
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: T20Space.sm),
-                    FilledButton(
-                      onPressed: () {
-                        final v = int.tryParse(ctrl.text.trim());
-                        Navigator.of(ctx).pop();
-                        if (v != null && v != 0) onAplicarDelta(v);
-                      },
-                      child: const Text('Aplicar'),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: T20Space.md),
-                const Divider(),
-                for (final p in valorMax.parcelas)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 2),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(p.rotulo, style: tt.bodySmall),
-                        Text(p.valorFormatado, style: tt.labelLarge),
-                      ],
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
+    required String sigla,
+    required ValorCalculado valor,
+    required FichaCubit cubit,
+    required int bonusManualAtual,
+  }) =>
+      _mostrarRolagemD20(
+        context,
+        titulo: 'Teste de ${AtributosT20.nomes[sigla] ?? sigla}',
+        rotuloManual: 'Bônus manual ($sigla)',
+        totalInicial: valor.total,
+        parcelas: valor.parcelas,
+        bonusManualAtual: bonusManualAtual,
+        onBonusManualChanged: (v) => cubit.ajustarBonusManualAtributo(sigla, v),
+      );
 
   void _rolarPericia(
     BuildContext context,
     PericiaCalculada pericia,
     FichaCubit cubit,
     int bonusManualAtual,
-  ) {
-    final d20 = _random.nextInt(20) + 1;
-    final total = d20 + pericia.total;
+  ) =>
+      _mostrarRolagemD20(
+        context,
+        titulo: 'Teste de ${pericia.pericia.name}',
+        rotuloManual: 'Ajuste manual',
+        totalInicial: pericia.total,
+        parcelas: pericia.parcelas,
+        bonusManualAtual: bonusManualAtual,
+        onBonusManualChanged: (v) =>
+            cubit.ajustarBonusManualPericia(pericia.pericia.id, v),
+        treinadaInicial: pericia.treinada,
+        treinoBloqueado: cubit.periciaEhObrigatoria(pericia.pericia.id),
+        bonusTreinamento: cubit.state.ficha.bonusTreinamento,
+        onAlternarTreino: (_) => cubit.alternarTreinoPericia(pericia.pericia.id),
+      );
+
+  void _mostrarRolagemD20(
+    BuildContext context, {
+    required String titulo,
+    required String rotuloManual,
+    required int totalInicial,
+    required List<ParcelaCalculo> parcelas,
+    required int bonusManualAtual,
+    required ValueChanged<int> onBonusManualChanged,
+    bool? treinadaInicial,
+    bool treinoBloqueado = false,
+    int bonusTreinamento = 0,
+    ValueChanged<bool>? onAlternarTreino,
+  }) {
     final tt = Theme.of(context).textTheme;
+    var situacional = 0;
     var manual = bonusManualAtual;
+    var treinada = treinadaInicial;
+    final baseSemManual = totalInicial - bonusManualAtual;
+    var rolagem = DiceRollService.rolarD20(baseSemManual + manual);
 
     showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx2, setSheetState) {
+          final deltaTreino = (treinada == null ||
+                  treinadaInicial == null ||
+                  treinada == treinadaInicial)
+              ? 0
+              : (treinada! ? bonusTreinamento : -bonusTreinamento);
+          final modAtual = baseSemManual + manual + deltaTreino;
+          final total = rolagem.d20 + modAtual + situacional;
+          return SafeArea(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(T20Space.lg),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Flexible(child: Text(titulo, style: tt.headlineSmall)),
+                      IconButton(
+                        tooltip: 'Rerrolar d20',
+                        onPressed: () => setSheetState(
+                          () => rolagem = DiceRollService.rolarD20(
+                            modAtual,
+                            situacional: situacional,
+                          ),
+                        ),
+                        icon: const Icon(Icons.casino_outlined),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: T20Space.md),
+                  T20SurfaceCard(
+                    enfase: true,
+                    superficieAlt: true,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '1d20 (${rolagem.d20}) ${modAtual >= 0 ? '+$modAtual' : '$modAtual'}${situacional == 0 ? '' : ' ${situacional > 0 ? '+$situacional' : '$situacional'}'}',
+                              style: tt.titleMedium,
+                            ),
+                            if (rolagem.eh20Natural)
+                              const Padding(
+                                padding: EdgeInsets.only(top: T20Space.xs),
+                                child: T20Badge(
+                                  texto: '20 natural',
+                                  tom: T20BadgeTom.sucesso,
+                                ),
+                              ),
+                            if (rolagem.eh1Natural)
+                              const Padding(
+                                padding: EdgeInsets.only(top: T20Space.xs),
+                                child: T20Badge(
+                                  texto: '1 natural',
+                                  tom: T20BadgeTom.erro,
+                                ),
+                              ),
+                          ],
+                        ),
+                        Text(
+                          '$total',
+                          style: tt.displaySmall?.copyWith(
+                            color: ctx2.t20.destaque,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: T20Space.md),
+                  for (final p in parcelas)
+                    if (p.rotulo != 'Manual')
+                      Padding(
+                        padding:
+                            const EdgeInsets.symmetric(vertical: T20Space.xs),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(p.rotulo, style: tt.bodyMedium),
+                            Text(p.valorFormatado, style: tt.titleSmall),
+                          ],
+                        ),
+                      ),
+                  const Divider(),
+                  if (treinada != null && onAlternarTreino != null)
+                    SwitchListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Perícia treinada'),
+                      subtitle: treinoBloqueado
+                          ? const Text('Definida pela classe/origem')
+                          : null,
+                      value: treinada!,
+                      onChanged: treinoBloqueado
+                          ? null
+                          : (v) {
+                              setSheetState(() => treinada = v);
+                              onAlternarTreino(v);
+                            },
+                    ),
+                  _StepperLinha(
+                    rotulo: 'Mod. situacional',
+                    valor: situacional,
+                    onChanged: (v) => setSheetState(() => situacional = v),
+                  ),
+                  _StepperLinha(
+                    rotulo: rotuloManual,
+                    valor: manual,
+                    onChanged: (v) {
+                      setSheetState(() => manual = v);
+                      onBonusManualChanged(v);
+                    },
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  void _abrirModalRd(
+    BuildContext context,
+    FichaState state,
+    FichaCalculada calc,
+    FichaCubit cubit,
+  ) {
+    final tt = Theme.of(context).textTheme;
+    var rdManual = state.ficha.bonusManualRd;
+    final tipadaManual = Map<String, int>.from(state.ficha.bonusManualRdTipada);
+    const tiposComuns = [
+      'fogo',
+      'frio',
+      'eletricidade',
+      'acido',
+      'corte',
+      'impacto',
+      'perfuracao',
+      'trevas',
+      'luz',
+      'essencia',
+    ];
+
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx2, setSheetState) => SafeArea(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.all(T20Space.lg),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text('Teste de ${pericia.pericia.name}', style: tt.headlineSmall),
+                Text('Redução de Dano (RD)', style: tt.headlineSmall),
                 const SizedBox(height: T20Space.md),
-                T20SurfaceCard(
-                  enfase: true,
-                  superficieAlt: true,
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                for (final p in calc.rdPadrao.parcelas)
+                  if (p.rotulo != 'Manual')
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          Text(
-                            '1d20 ($d20) ${pericia.totalFormatado}',
-                            style: tt.titleMedium,
-                          ),
-                          if (d20 == 20)
-                            const Padding(
-                              padding: EdgeInsets.only(top: T20Space.xs),
-                              child: T20Badge(
-                                texto: '20 natural',
-                                tom: T20BadgeTom.sucesso,
-                              ),
-                            ),
-                          if (d20 == 1)
-                            const Padding(
-                              padding: EdgeInsets.only(top: T20Space.xs),
-                              child: T20Badge(
-                                texto: '1 natural',
-                                tom: T20BadgeTom.erro,
-                              ),
-                            ),
+                          Text(p.rotulo, style: tt.bodyMedium),
+                          Text(p.valorFormatado, style: tt.titleSmall),
                         ],
                       ),
-                      Text(
-                        '$total',
-                        style: tt.displaySmall?.copyWith(color: ctx2.t20.destaque),
-                      ),
-                    ],
-                  ),
+                    ),
+                _StepperLinha(
+                  rotulo: 'RD geral manual',
+                  valor: rdManual,
+                  onChanged: (v) {
+                    final ajustado = v < 0 ? 0 : v;
+                    setSheetState(() => rdManual = ajustado);
+                    cubit.ajustarBonusManualRd(ajustado);
+                  },
                 ),
-                const SizedBox(height: T20Space.md),
-                for (final p in pericia.parcelas)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: T20Space.xs),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(p.rotulo, style: tt.bodyMedium),
-                        Text(p.valorFormatado, style: tt.titleSmall),
-                      ],
-                    ),
-                  ),
                 const Divider(),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                Text('RD por tipo de dano', style: tt.titleSmall),
+                const SizedBox(height: T20Space.xs),
+                Wrap(
+                  spacing: T20Space.xs,
+                  runSpacing: T20Space.xs,
                   children: [
-                    Text('Ajuste manual', style: tt.titleSmall),
-                    Row(
-                      children: [
-                        IconButton(
-                          tooltip: 'Diminuir ajuste manual',
-                          onPressed: () {
-                            setSheetState(() => manual -= 1);
-                            cubit.ajustarBonusManualPericia(
-                              pericia.pericia.id,
-                              manual,
-                            );
-                          },
-                          icon: const Icon(Icons.remove_circle_outline),
+                    for (final tipo in {
+                      ...tiposComuns,
+                      ...calc.rdTipada.keys,
+                      ...tipadaManual.keys,
+                    })
+                      FilterChip(
+                        label: Text(
+                          tipadaManual.containsKey(tipo)
+                              ? '${_capitalizar(tipo)} +${tipadaManual[tipo]}'
+                              : _capitalizar(tipo),
                         ),
-                        Text(
-                          manual >= 0 ? '+$manual' : '$manual',
-                          style: tt.titleMedium,
-                        ),
-                        IconButton(
-                          tooltip: 'Aumentar ajuste manual',
-                          onPressed: () {
-                            setSheetState(() => manual += 1);
-                            cubit.ajustarBonusManualPericia(
-                              pericia.pericia.id,
-                              manual,
-                            );
-                          },
-                          icon: const Icon(Icons.add_circle_outline),
-                        ),
-                      ],
-                    ),
+                        selected: (tipadaManual[tipo] ?? 0) > 0,
+                        onSelected: (sel) {
+                          final atual = tipadaManual[tipo] ?? 0;
+                          final prox = sel ? (atual == 0 ? 5 : atual) : 0;
+                          setSheetState(() {
+                            if (prox <= 0) {
+                              tipadaManual.remove(tipo);
+                            } else {
+                              tipadaManual[tipo] = prox;
+                            }
+                          });
+                          cubit.ajustarBonusManualRdTipada(tipo, prox);
+                        },
+                      ),
                   ],
                 ),
+                for (final entry in tipadaManual.entries)
+                  _StepperLinha(
+                    rotulo: 'RD ${_capitalizar(entry.key)}',
+                    valor: entry.value,
+                    onChanged: (v) {
+                      final prox = v < 0 ? 0 : v;
+                      setSheetState(() {
+                        if (prox == 0) {
+                          tipadaManual.remove(entry.key);
+                        } else {
+                          tipadaManual[entry.key] = prox;
+                        }
+                      });
+                      cubit.ajustarBonusManualRdTipada(entry.key, prox);
+                    },
+                  ),
               ],
             ),
           ),
@@ -282,437 +403,191 @@ class _FichaScreenState extends State<FichaScreen> {
   }
 
   void _rolarAtaque(BuildContext context, AtaqueCalculado ataque) {
-    final d20 = _random.nextInt(20) + 1;
-    final totalAtk = d20 + ataque.bonusAtaque.total;
-    final danoRolado = _rolarExpressaoDano(
+    final crit = DiceRollService.parsearCritico(ataque.critico);
+    var situacional = 0;
+    var rolagemAtk = DiceRollService.rolarD20(
+      ataque.bonusAtaque.total,
+      margemAmeaca: crit.margem,
+    );
+    var usarCritico = rolagemAtk.ehAmeacaCritico;
+    var rolagemDano = DiceRollService.rolarDano(
       ataque.danoBase,
       ataque.bonusDano.total,
+      multiplicadorCritico: usarCritico ? crit.multiplicador : 1,
     );
     final tt = Theme.of(context).textTheme;
 
     showModalBottomSheet<void>(
       context: context,
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(T20Space.lg),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text('Ataque com ${ataque.nome}', style: tt.headlineSmall),
-              const SizedBox(height: T20Space.md),
-              T20SurfaceCard(
-                enfase: true,
-                superficieAlt: true,
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Ataque: 1d20 ($d20) ${ataque.bonusAtaque.totalFormatado}',
-                          style: tt.titleMedium,
-                        ),
-                        const SizedBox(height: T20Space.xs),
-                        Text(
-                          'Dano: ${ataque.danoFormatado} (${ataque.critico})',
-                          style: tt.bodyMedium,
-                        ),
-                      ],
-                    ),
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        Text(
-                          '$totalAtk',
-                          style: tt.displaySmall?.copyWith(
-                            color: ctx.t20.destaque,
-                          ),
-                        ),
-                        Text(
-                          '$danoRolado dano',
-                          style: tt.titleSmall?.copyWith(
-                            color: ctx.t20.vitalPv,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: T20Space.md),
-              Text('Composição do ataque', style: tt.titleSmall),
-              for (final p in ataque.bonusAtaque.parcelas)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 2),
-                  child: Row(
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx2, setSheetState) {
+          final totalAtk = rolagemAtk.d20 + ataque.bonusAtaque.total + situacional;
+          return SafeArea(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(T20Space.lg),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(p.rotulo, style: tt.bodySmall),
-                      Text(p.valorFormatado, style: tt.labelLarge),
-                    ],
-                  ),
-                ),
-              if (ataque.bonusDano.parcelas.isNotEmpty) ...[
-                const SizedBox(height: T20Space.sm),
-                Text('Composição do dano', style: tt.titleSmall),
-                for (final p in ataque.bonusDano.parcelas)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 2),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(p.rotulo, style: tt.bodySmall),
-                        Text(p.valorFormatado, style: tt.labelLarge),
-                      ],
-                    ),
-                  ),
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  int _rolarExpressaoDano(String expr, int bonus) {
-    final match = RegExp(r'^(\d+)d(\d+)$').firstMatch(expr.trim().toLowerCase());
-    if (match == null) return max(1, bonus);
-    final qtd = int.parse(match.group(1)!);
-    final faces = int.parse(match.group(2)!);
-    var soma = bonus;
-    for (var i = 0; i < qtd; i++) {
-      soma += _random.nextInt(faces) + 1;
-    }
-    return max(1, soma);
-  }
-
-  void _mostrarDetalhePoder(
-    BuildContext context,
-    PoderAvaliado item,
-    FichaCubit cubit,
-  ) {
-    final tt = Theme.of(context).textTheme;
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(T20Space.lg),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(item.poder.name, style: tt.headlineSmall),
-                const SizedBox(height: T20Space.sm),
-                Wrap(
-                  spacing: T20Space.xs,
-                  runSpacing: T20Space.xs,
-                  children: [
-                    _badgeCamada(item),
-                    if (item.pmManualCost != null)
-                      T20Badge(
-                        texto: '${item.pmManualCost} PM',
-                        tom: T20BadgeTom.magia,
-                      ),
-                  ],
-                ),
-                const SizedBox(height: T20Space.md),
-                T20SurfaceCard(
-                  superficieAlt: true,
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Icon(
-                        item.ehManual
-                            ? Icons.info_outline
-                            : Icons.verified_outlined,
-                        size: 18,
-                        color: item.ehManual
-                            ? ctx.t20.aviso
-                            : ctx.t20.sucesso,
-                      ),
-                      const SizedBox(width: T20Space.sm),
-                      Expanded(
+                      Flexible(
                         child: Text(
-                          _explicacaoHook(item),
-                          style: tt.bodySmall?.copyWith(
-                            color: ctx.t20.textoSuave,
-                          ),
+                          'Ataque com ${ataque.nome}',
+                          style: tt.headlineSmall,
                         ),
                       ),
+                      IconButton(
+                        tooltip: 'Rerrolar ataque e dano',
+                        onPressed: () => setSheetState(() {
+                          rolagemAtk = DiceRollService.rolarD20(
+                            ataque.bonusAtaque.total,
+                            situacional: situacional,
+                            margemAmeaca: crit.margem,
+                          );
+                          usarCritico = rolagemAtk.ehAmeacaCritico;
+                          rolagemDano = DiceRollService.rolarDano(
+                            ataque.danoBase,
+                            ataque.bonusDano.total,
+                            multiplicadorCritico:
+                                usarCritico ? crit.multiplicador : 1,
+                          );
+                        }),
+                        icon: const Icon(Icons.casino_outlined),
+                      ),
                     ],
                   ),
-                ),
-                const SizedBox(height: T20Space.md),
-                Text(item.poder.description, style: tt.bodyMedium),
-                if (item.pmManualCost != null) ...[
-                  const SizedBox(height: T20Space.lg),
-                  SizedBox(
-                    width: double.infinity,
-                    child: FilledButton.icon(
-                      onPressed: () {
-                        Navigator.of(ctx).pop();
-                        cubit.gastarPmManual(
-                          item.poder.name,
-                          item.pmManualCost!,
-                        );
-                      },
-                      icon: const Icon(Icons.bolt),
-                      label: Text('Ativar (-${item.pmManualCost} PM)'),
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  String _explicacaoHook(PoderAvaliado item) {
-    if (item.toggleCombate != null) {
-      return 'Poder ativável em combate: ative o interruptor na aba Geral para aplicar os bônus em tempo real.';
-    }
-    if (item.tier == HookTier.declarative) {
-      return 'Aplicado automaticamente nos cálculos da ficha.';
-    }
-    if (item.tier == HookTier.customHandler) {
-      return 'Gerenciado por subsistema da ficha; confira se há opções ou lembretes situacionais.';
-    }
-    if (item.pmManualCost != null) {
-      return 'Ação manual: o app desconta ${item.pmManualCost} PM quando você ativar, mas os efeitos situacionais são controlados na mesa.';
-    }
-    return 'Controle manual: este poder depende do contexto da cena e não é somado automaticamente nos números da ficha.';
-  }
-
-  void _abrirDetalheMagia(
-    BuildContext context,
-    MagiaEntry magia,
-    FichaCubit cubit,
-    bool concedida,
-    int pmAtual,
-  ) {
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (sheetCtx) => T20Tema(
-        contexto: T20Contexto.magia,
-        child: Builder(
-          builder: (magiaCtx) {
-            final tokens = magiaCtx.t20;
-            final cs = Theme.of(magiaCtx).colorScheme;
-            final tt = Theme.of(magiaCtx).textTheme;
-            var custoPm = max(1, (magia.circleNumber * 2) - 1);
-
-            return StatefulBuilder(
-              builder: (_, setSheetState) => DraggableScrollableSheet(
-                expand: false,
-                initialChildSize: 0.72,
-                maxChildSize: 0.92,
-                builder: (_, controller) => SafeArea(
-                  child: Column(
-                    children: [
-                      Expanded(
-                        child: ListView(
-                          controller: controller,
-                          padding: const EdgeInsets.all(T20Space.lg),
+                  const SizedBox(height: T20Space.md),
+                  T20SurfaceCard(
+                    enfase: true,
+                    superficieAlt: true,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Text(
-                              magia.name,
-                              style: tt.headlineMedium?.copyWith(
-                                color: cs.onSurface,
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Ataque: 1d20 (${rolagemAtk.d20}) ${ataque.bonusAtaque.totalFormatado}${situacional == 0 ? '' : ' ${situacional > 0 ? '+$situacional' : '$situacional'}'}',
+                                    style: tt.titleMedium,
+                                  ),
+                                  const SizedBox(height: T20Space.xs),
+                                  Text(
+                                    'Dano${usarCritico ? ' x${crit.multiplicador}' : ''}: ${ataque.danoFormatado} (${rolagemDano.dados.join('+')})',
+                                    style: tt.bodyMedium,
+                                  ),
+                                ],
                               ),
                             ),
-                            const SizedBox(height: T20Space.sm),
-                            Wrap(
-                              spacing: T20Space.xs,
-                              runSpacing: T20Space.xs,
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.end,
                               children: [
-                                T20Badge(
-                                  texto: '${magia.circle}º círculo',
-                                  tom: T20BadgeTom.magia,
-                                ),
-                                T20Badge(
-                                  texto: magia.escolaFormatada,
-                                  tom: T20BadgeTom.destaque,
-                                ),
-                                T20Badge(texto: magia.tipoFormatado),
-                                if (concedida)
-                                  const T20Badge(
-                                    texto: 'Concedida (CAR)',
-                                    tom: T20BadgeTom.sucesso,
+                                Text(
+                                  '$totalAtk',
+                                  style: tt.displaySmall?.copyWith(
+                                    color: ctx2.t20.destaque,
                                   ),
+                                ),
+                                Text(
+                                  '${rolagemDano.total} dano',
+                                  style: tt.titleSmall?.copyWith(
+                                    color: ctx2.t20.vitalPv,
+                                  ),
+                                ),
                               ],
                             ),
-                            const SizedBox(height: T20Space.md),
-                            Text(
-                              'Execução: ${magia.execucaoFormatada} • Alcance: ${magia.alcanceFormatado} • Duração: ${magia.duracaoFormatada}',
-                              style: tt.bodySmall?.copyWith(
-                                color: tokens.textoSuave,
-                              ),
-                            ),
-                            if (magia.resistenceEffect != null &&
-                                magia.resistenceEffect!.isNotEmpty) ...[
-                              const SizedBox(height: T20Space.xs),
-                              Text(
-                                'Resistência: ${magia.resistenceSkill ?? ''} (${magia.resistenceEffect})',
-                                style: tt.bodySmall?.copyWith(
-                                  color: tokens.magia,
-                                ),
-                              ),
-                            ],
-                            const SizedBox(height: T20Space.md),
-                            Text(
-                              magia.description,
-                              style: tt.bodyMedium?.copyWith(
-                                color: cs.onSurface,
-                              ),
-                            ),
-                            if (magia.enhancements.isNotEmpty) ...[
-                              const SizedBox(height: T20Space.lg),
-                              Text(
-                                'Aprimoramentos',
-                                style: tt.titleSmall?.copyWith(
-                                  color: tokens.magia,
-                                ),
-                              ),
-                              const SizedBox(height: T20Space.xs),
-                              ...magia.enhancements.map(
-                                (enh) => Padding(
-                                  padding: const EdgeInsets.only(
-                                    bottom: T20Space.xs,
-                                  ),
-                                  child: Text(
-                                    MagiaEntry.formatarAprimoramento(enh),
-                                    style: tt.bodySmall?.copyWith(
-                                      color: cs.onSurface,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ],
                           ],
                         ),
-                      ),
-                      Container(
-                        padding: const EdgeInsets.all(T20Space.lg),
-                        decoration: BoxDecoration(
-                          color: cs.surface,
-                          border: Border(
-                            top: BorderSide(
-                              color: tokens.bordaSutil,
-                              width: T20Stroke.sutil,
-                            ),
-                          ),
-                        ),
-                        child: Row(
-                          children: [
-                            IconButton(
-                              tooltip: 'Reduzir PM',
-                              onPressed: custoPm > 1
-                                  ? () => setSheetState(() => custoPm--)
-                                  : null,
-                              icon: const Icon(Icons.remove_circle_outline),
-                            ),
-                            Text('$custoPm PM', style: tt.titleMedium),
-                            IconButton(
-                              tooltip: 'Aumentar PM (aprimoramento)',
-                              onPressed: () => setSheetState(() => custoPm++),
-                              icon: const Icon(Icons.add_circle_outline),
-                            ),
-                            const SizedBox(width: T20Space.sm),
-                            Expanded(
-                              child: FilledButton.icon(
-                                onPressed: pmAtual >= custoPm
-                                    ? () {
-                                        Navigator.of(sheetCtx).pop();
-                                        cubit.gastarPmManual(
-                                          magia.name,
-                                          custoPm,
-                                        );
-                                      }
-                                    : null,
-                                icon: const Icon(Icons.auto_fix_high),
-                                label: Text(
-                                  pmAtual >= custoPm
-                                      ? 'Lançar (-$custoPm PM)'
-                                      : 'PM insuficiente ($pmAtual/$custoPm)',
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            );
-          },
-        ),
-      ),
-    );
-  }
-
-  void _abrirSeletorCondicoes(BuildContext context, FichaState state) {
-    final cubit = context.read<FichaCubit>();
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (ctx) => DraggableScrollableSheet(
-        expand: false,
-        initialChildSize: 0.7,
-        maxChildSize: 0.9,
-        builder: (_, controller) => BlocProvider.value(
-          value: cubit,
-          child: BlocBuilder<FichaCubit, FichaState>(
-            builder: (ctx2, liveState) {
-              final ativas = liveState.ficha.condicoesAtivasIds.toSet();
-              return ListView.separated(
-                controller: controller,
-                padding: const EdgeInsets.all(T20Space.lg),
-                itemCount: liveState.todasCondicoes.length,
-                separatorBuilder: (_, _) => const SizedBox(height: T20Space.sm),
-                itemBuilder: (_, i) {
-                  final cond = liveState.todasCondicoes[i];
-                  final selecionada = ativas.contains(cond.id);
-                  return T20SurfaceCard(
-                    enfase: selecionada,
-                    onTap: () => cubit.alternarCondicao(cond.id),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                        if (rolagemAtk.ehAmeacaCritico ||
+                            rolagemAtk.eh20Natural ||
+                            rolagemAtk.eh1Natural) ...[
+                          const SizedBox(height: T20Space.sm),
+                          Wrap(
+                            spacing: T20Space.xs,
+                            runSpacing: T20Space.xs,
                             children: [
-                              Text(
-                                cond.name,
-                                style: Theme.of(ctx2).textTheme.titleMedium,
-                              ),
-                              const SizedBox(height: T20Space.xs),
-                              Text(
-                                cond.description,
-                                style: Theme.of(ctx2).textTheme.bodySmall,
-                              ),
+                              if (rolagemAtk.eh20Natural)
+                                const T20Badge(
+                                  texto: '20 natural',
+                                  tom: T20BadgeTom.sucesso,
+                                ),
+                              if (rolagemAtk.ehAmeacaCritico)
+                                T20Badge(
+                                  texto:
+                                      'Ameaça de crítico (${crit.margem}/x${crit.multiplicador})',
+                                  tom: T20BadgeTom.destaque,
+                                ),
+                              if (rolagemAtk.eh1Natural)
+                                const T20Badge(
+                                  texto: '1 natural',
+                                  tom: T20BadgeTom.erro,
+                                ),
                             ],
                           ),
-                        ),
-                        Checkbox(
-                          value: selecionada,
-                          onChanged: (_) => cubit.alternarCondicao(cond.id),
-                        ),
+                        ],
                       ],
                     ),
-                  );
-                },
-              );
-            },
-          ),
-        ),
+                  ),
+                  const SizedBox(height: T20Space.sm),
+                  SwitchListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: Text('Dano crítico (x${crit.multiplicador})'),
+                    subtitle: const Text('Multiplica apenas os dados da arma'),
+                    value: usarCritico,
+                    onChanged: (v) => setSheetState(() {
+                      usarCritico = v;
+                      rolagemDano = DiceRollService.rolarDano(
+                        ataque.danoBase,
+                        ataque.bonusDano.total,
+                        multiplicadorCritico: v ? crit.multiplicador : 1,
+                      );
+                    }),
+                  ),
+                  _StepperLinha(
+                    rotulo: 'Mod. situacional (ataque)',
+                    valor: situacional,
+                    onChanged: (v) => setSheetState(() => situacional = v),
+                  ),
+                  const SizedBox(height: T20Space.sm),
+                  Text('Composição do ataque', style: tt.titleSmall),
+                  for (final p in ataque.bonusAtaque.parcelas)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(p.rotulo, style: tt.bodySmall),
+                          Text(p.valorFormatado, style: tt.labelLarge),
+                        ],
+                      ),
+                    ),
+                  if (ataque.bonusDano.parcelas.isNotEmpty) ...[
+                    const SizedBox(height: T20Space.sm),
+                    Text('Composição do dano', style: tt.titleSmall),
+                    for (final p in ataque.bonusDano.parcelas)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(p.rotulo, style: tt.bodySmall),
+                            Text(p.valorFormatado, style: tt.labelLarge),
+                          ],
+                        ),
+                      ),
+                  ],
+                ],
+              ),
+            ),
+          );
+        },
       ),
     );
   }
@@ -852,58 +727,56 @@ class _FichaScreenState extends State<FichaScreen> {
     );
   }
 
-  void _editarTibares(BuildContext context, FichaState state) {
-    final cubit = context.read<FichaCubit>();
-    final ctrl = TextEditingController(text: '${state.ficha.tibares}');
-    showDialog<void>(
+  void _abrirModalDeslocamento(
+    BuildContext context,
+    FichaState state,
+    FichaCalculada calc,
+    FichaCubit cubit,
+  ) {
+    final tt = Theme.of(context).textTheme;
+    var manual = state.ficha.bonusManualDeslocamento;
+    showModalBottomSheet<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Editar Tibares (T\$)'),
-        content: TextField(
-          controller: ctrl,
-          keyboardType: TextInputType.number,
-          autofocus: true,
-          decoration: const InputDecoration(labelText: 'Saldo em T\$'),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx2, setSheetState) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(T20Space.lg),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'Deslocamento (${ConditionEngine.formatarDeslocamento(calc.deslocamentoEfetivoMetros)})',
+                  style: tt.headlineSmall,
+                ),
+                const SizedBox(height: T20Space.md),
+                for (final p in calc.deslocamentoMetros.parcelas)
+                  if (p.rotulo != 'Manual')
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(p.rotulo, style: tt.bodyMedium),
+                          Text('${p.valorFormatado}m', style: tt.titleSmall),
+                        ],
+                      ),
+                    ),
+                const Divider(),
+                _StepperLinha(
+                  rotulo: 'Ajuste manual (m)',
+                  valor: manual,
+                  onChanged: (v) {
+                    setSheetState(() => manual = v);
+                    cubit.ajustarBonusManualDeslocamento(v);
+                  },
+                ),
+              ],
+            ),
+          ),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Cancelar'),
-          ),
-          FilledButton(
-            onPressed: () {
-              final val = int.tryParse(ctrl.text.trim()) ?? state.ficha.tibares;
-              cubit.definirTibares(val);
-              Navigator.of(ctx).pop();
-            },
-            child: const Text('Salvar'),
-          ),
-        ],
       ),
     );
-  }
-
-  T20Badge _badgeCamada(PoderAvaliado item) {
-    if (item.pmManualCost != null) {
-      return T20Badge(
-        texto: 'Ação manual · ${item.pmManualCost} PM',
-        tom: T20BadgeTom.magia,
-      );
-    }
-    return switch (item.tier) {
-      HookTier.declarative => const T20Badge(
-          texto: 'Automático',
-          tom: T20BadgeTom.sucesso,
-        ),
-      HookTier.customHandler => const T20Badge(
-          texto: 'Subsistema',
-          tom: T20BadgeTom.destaque,
-        ),
-      HookTier.manualOnly => const T20Badge(
-          texto: 'Manual',
-          tom: T20BadgeTom.neutro,
-        ),
-    };
   }
 
   @override
@@ -935,8 +808,17 @@ class _FichaScreenState extends State<FichaScreen> {
                 icon: const Icon(Icons.tune),
               ),
               IconButton(
-                tooltip: 'Descanso completo (restaurar PV e PM)',
-                onPressed: calc == null ? null : () => cubit.descansoCompleto(),
+                tooltip: 'Descanso (recuperar PV e PM)',
+                onPressed: calc == null
+                    ? null
+                    : () => mostrarModalDescanso(
+                          context,
+                          nivelTotal: state.ficha.nivelTotal,
+                          temTemporarios: state.pvTemporario > 0 ||
+                              state.pmTemporario > 0,
+                          punicaoDivinaAtiva: state.punicaoDivinaAtiva,
+                          onDescansar: cubit.descansar,
+                        ),
                 icon: const Icon(Icons.hotel_outlined),
               ),
             ],
@@ -952,75 +834,61 @@ class _FichaScreenState extends State<FichaScreen> {
                         pmAtual: state.pmAtual,
                         pmMax: calc.pmMax.total,
                         defesa: calc.defesa.total,
+                        pvTemporario: state.pvTemporario,
+                        pmTemporario: state.pmTemporario,
+                        punicaoDivinaAtiva: state.punicaoDivinaAtiva,
                         onAjustarPv: cubit.ajustarPv,
                         onAjustarPm: cubit.ajustarPm,
                         onTapDefesa: () => _mostrarBreakdown(
                           context,
                           titulo: 'Defesa',
                           valor: calc.defesa,
+                          defesaCondicional: calc.defesaCondicional,
                         ),
-                        onTapPv: () => _abrirModalRecursoVital(
+                        onTapPv: () => mostrarModalRecursoVital(
                           context,
                           titulo: 'Pontos de Vida (PV)',
+                          rotuloReducao: 'Dano (-)',
+                          rotuloAumento: 'Cura (+)',
                           atual: state.pvAtual,
+                          temporarioInicial: state.pvTemporario,
                           valorMax: calc.pvMax,
+                          bonusManualInicial: state.ficha.bonusManualPv,
                           onAplicarDelta: cubit.ajustarPv,
+                          onDefinirTemporario: cubit.definirPvTemporario,
+                          onDefinirBonusManualMax: (v) =>
+                              cubit.ajustarBonusManuais(pv: v),
                         ),
-                        onTapPm: () => _abrirModalRecursoVital(
+                        onTapPm: () => mostrarModalRecursoVital(
                           context,
                           titulo: 'Pontos de Mana (PM)',
+                          rotuloReducao: 'Gastar (-)',
+                          rotuloAumento: 'Recuperar (+)',
                           atual: state.pmAtual,
+                          temporarioInicial: state.pmTemporario,
                           valorMax: calc.pmMax,
+                          bonusManualInicial: state.ficha.bonusManualPm,
+                          bloqueadoPorPunicao: state.punicaoDivinaAtiva,
                           onAplicarDelta: cubit.ajustarPm,
+                          onDefinirTemporario: cubit.definirPmTemporario,
+                          onDefinirBonusManualMax: (v) =>
+                              cubit.ajustarBonusManuais(pm: v),
                         ),
                       ),
-                      if (state.ficha.condicoesAtivasIds.isNotEmpty)
-                        Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: T20Space.md,
-                            vertical: T20Space.xs,
-                          ),
-                          decoration: BoxDecoration(
-                            color: context.t20.superficieAlt,
-                            border: Border(
-                              bottom: BorderSide(
-                                color: context.t20.bordaSutil,
-                                width: T20Stroke.sutil,
-                              ),
-                            ),
-                          ),
-                          child: SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
-                            child: Row(
-                              children: [
-                                for (final cId
-                                    in state.ficha.condicoesAtivasIds) ...[
-                                  GestureDetector(
-                                    onTap: () =>
-                                        _abrirSeletorCondicoes(context, state),
-                                    child: T20Badge(
-                                      texto: cId == 'caido'
-                                          ? 'Caído: Def ${calc.defesa.total - 5} CaC / ${calc.defesa.total + 5} Dist • Desl. 1,5m'
-                                          : (state.todasCondicoes
-                                                  .where((c) => c.id == cId)
-                                                  .firstOrNull
-                                                  ?.name ??
-                                              cId),
-                                      tom: T20BadgeTom.aviso,
-                                    ),
-                                  ),
-                                  const SizedBox(width: T20Space.xs),
-                                ],
-                              ],
-                            ),
-                          ),
-                        ),
+                      FaixaCondicoesEEfeitosAtivos(
+                        state: state,
+                        calc: calc,
+                        cubit: cubit,
+                      ),
                       Expanded(
                         child: switch (_abaAtual) {
                           0 => _buildAbaGeral(context, state, calc, cubit),
                           1 => _buildAbaPericias(context, state, calc, cubit),
-                          2 => _buildAbaPoderes(context, state, calc, cubit),
+                          2 => AbaPoderesTab(
+                              state: state,
+                              calc: calc,
+                              cubit: cubit,
+                            ),
                           _ => _buildAbaGrimorioEquipamento(
                               context,
                               state,
@@ -1134,6 +1002,13 @@ class _FichaScreenState extends State<FichaScreen> {
                         ),
                         T20Badge(texto: 'Treino +${f.bonusTreinamento}'),
                         T20Badge(texto: '${f.experienciaAtual} XP'),
+                        if (f.nivelTotal < 20)
+                          ActionChip(
+                            avatar: const Icon(Icons.upgrade, size: 16),
+                            label: const Text('Subir nível'),
+                            onPressed: () =>
+                                _abrirModalLevelUp(context, state, cubit),
+                          ),
                       ],
                     ),
                   ],
@@ -1157,13 +1032,15 @@ class _FichaScreenState extends State<FichaScreen> {
             for (final sigla in AtributosT20.siglas)
               T20SurfaceCard(
                 padding: const EdgeInsets.all(T20Space.sm),
-                onTap: () => _mostrarBreakdown(
+                onTap: () => _rolarAtributo(
                   context,
-                  titulo: AtributosT20.nomes[sigla] ?? sigla,
+                  sigla: sigla,
                   valor: calc.atributos[sigla]!,
+                  cubit: cubit,
+                  bonusManualAtual: f.bonusManualAtributos[sigla] ?? 0,
                 ),
                 semanticLabel:
-                    '${AtributosT20.nomes[sigla]} ${calc.atributo(sigla)}',
+                    'Rolar ${AtributosT20.nomes[sigla]} ${calc.atributo(sigla)}',
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
@@ -1181,36 +1058,51 @@ class _FichaScreenState extends State<FichaScreen> {
         ),
         const SizedBox(height: T20Space.md),
 
-        // 3. Métricas secundárias & RD Tipada
+        // 3. Métricas secundárias, Iniciativa em 1 toque & RD
         Wrap(
           spacing: T20Space.sm,
           runSpacing: T20Space.sm,
           children: [
-            T20Badge(
-              texto: f.condicoesAtivasIds.contains('caido') &&
-                      !f.condicoesAtivasIds.contains('imovel')
-                  ? 'Deslocamento 1,5m (Caído)'
-                  : 'Deslocamento ${calc.deslocamentoMetros.total}m',
-              tom: f.condicoesAtivasIds.contains('caido')
-                  ? T20BadgeTom.aviso
-                  : T20BadgeTom.neutro,
+            if (calc.pericia('iniciativa') != null)
+              ActionChip(
+                avatar: const Icon(Icons.bolt, size: 16),
+                label: Text(
+                  'Iniciativa ${calc.pericia('iniciativa')!.totalFormatado}',
+                ),
+                onPressed: () => _rolarPericia(
+                  context,
+                  calc.pericia('iniciativa')!,
+                  cubit,
+                  f.bonusManualPericias['iniciativa'] ?? 0,
+                ),
+              ),
+            ActionChip(
+              avatar: const Icon(Icons.shield_outlined, size: 16),
+              label: Text('RD ${calc.rdPadrao.total}'),
+              onPressed: () => _abrirModalRd(context, state, calc, cubit),
+            ),
+            for (final e in calc.rdTipada.entries)
+              ActionChip(
+                label: Text('RD ${_capitalizar(e.key)} ${e.value.total}'),
+                onPressed: () => _abrirModalRd(context, state, calc, cubit),
+              ),
+            ActionChip(
+              avatar: const Icon(Icons.directions_walk, size: 16),
+              label: Text(
+                'Desl. ${ConditionEngine.formatarDeslocamento(calc.deslocamentoEfetivoMetros)}',
+              ),
+              onPressed: () =>
+                  _abrirModalDeslocamento(context, state, calc, cubit),
             ),
             T20Badge(
               texto:
-                  'Carga ${_formatarCarga(state.cargaAtual)} / ${calc.cargaMaxima.total} esp.',
+                  'Carga ${_formatarCarga(calc.cargaAtual)} / ${calc.cargaMaxima.total} esp.',
+              tom: calc.sobrecarregadoPorCarga
+                  ? T20BadgeTom.erro
+                  : T20BadgeTom.neutro,
             ),
             if (state.raca != null)
               T20Badge(texto: 'Tamanho ${state.raca!.size}'),
-            if (calc.rdPadrao.total > 0)
-              T20Badge(
-                texto: 'RD ${calc.rdPadrao.total}',
-                tom: T20BadgeTom.sucesso,
-              ),
-            for (final e in calc.rdTipada.entries)
-              T20Badge(
-                texto: 'RD ${_capitalizar(e.key)} ${e.value.total}',
-                tom: T20BadgeTom.sucesso,
-              ),
             if (calc.penalidadeArmaduraTotal > 0)
               T20Badge(
                 texto: 'Pen. armadura -${calc.penalidadeArmaduraTotal}',
@@ -1303,11 +1195,40 @@ class _FichaScreenState extends State<FichaScreen> {
                 'Energia: ${state.divindade!.energy}${state.divindade!.preferredWeapon != null ? ' • Arma: ${state.divindade!.preferredWeapon}' : ''}',
             child: T20SurfaceCard(
               superficieAlt: true,
-              child: Text(
-                state.divindade!.obligationsRestrictions.isEmpty
-                    ? 'Sem obrigações registradas.'
-                    : state.divindade!.obligationsRestrictions,
-                style: tt.bodySmall,
+              enfase: state.punicaoDivinaAtiva,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    state.divindade!.obligationsRestrictions.isEmpty
+                        ? 'Sem obrigações registradas.'
+                        : state.divindade!.obligationsRestrictions,
+                    style: tt.bodySmall,
+                  ),
+                  const SizedBox(height: T20Space.sm),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: OutlinedButton.icon(
+                      onPressed: () => mostrarDialogoPunicaoDivina(
+                        context,
+                        nomeDivindade: state.divindade!.name,
+                        punicaoAtiva: state.punicaoDivinaAtiva,
+                        onConfirmar: cubit.alternarPunicaoDivina,
+                      ),
+                      icon: Icon(
+                        state.punicaoDivinaAtiva
+                            ? Icons.verified_outlined
+                            : Icons.gavel,
+                        size: 18,
+                      ),
+                      label: Text(
+                        state.punicaoDivinaAtiva
+                            ? 'Revogar Punição Divina'
+                            : 'Aplicar Punição Divina',
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
@@ -1326,40 +1247,50 @@ class _FichaScreenState extends State<FichaScreen> {
           ),
         ],
 
-        // 8. Condições ativas
+        // 8. Condições e efeitos da mesa (gatilho compacto)
         const SizedBox(height: T20Space.lg),
-        T20Secao(
-          titulo: 'Condições ativas',
-          subtitulo: f.condicoesAtivasIds.isEmpty
-              ? 'Nenhuma condição ativa'
-              : '${f.condicoesAtivasIds.length} ativa(s)',
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+        T20SurfaceCard(
+          onTap: () => mostrarModalCondicoesEEfeitos(context, cubit),
+          semanticLabel: 'Gerenciar condições e efeitos da mesa',
+          child: Row(
             children: [
-              if (f.condicoesAtivasIds.isNotEmpty)
-                Wrap(
-                  spacing: T20Space.xs,
-                  runSpacing: T20Space.xs,
+              Icon(Icons.shield_moon_outlined, color: tokens.destaque),
+              const SizedBox(width: T20Space.md),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    for (final cId in f.condicoesAtivasIds)
-                      InputChip(
-                        label: Text(
-                          state.todasCondicoes
-                                  .where((c) => c.id == cId)
-                                  .firstOrNull
-                                  ?.name ??
-                              cId,
-                        ),
-                        onDeleted: () => cubit.alternarCondicao(cId),
-                      ),
+                    Text('Condições e efeitos', style: tt.titleSmall),
+                    const SizedBox(height: 2),
+                    Text(
+                      () {
+                        final nCond = f.condicoesAtivasIds.length;
+                        final nEfeitos = f.efeitosTemporarios
+                            .where((e) => e.ativo)
+                            .length;
+                        if (nCond == 0 && nEfeitos == 0) {
+                          return 'Aplicar condições T20 ou buffs/debuffs temporários';
+                        }
+                        return [
+                          if (nCond > 0) '$nCond condição(ões)',
+                          if (nEfeitos > 0) '$nEfeitos efeito(s) ativo(s)',
+                        ].join(' • ');
+                      }(),
+                      style: tt.bodySmall?.copyWith(color: tokens.textoSuave),
+                    ),
                   ],
                 ),
-              const SizedBox(height: T20Space.sm),
-              OutlinedButton.icon(
-                onPressed: () => _abrirSeletorCondicoes(context, state),
-                icon: const Icon(Icons.add),
-                label: const Text('Gerenciar condições'),
               ),
+              T20Badge(
+                texto:
+                    '${f.condicoesAtivasIds.length + f.efeitosTemporarios.where((e) => e.ativo).length}',
+                tom: (f.condicoesAtivasIds.isNotEmpty ||
+                        f.efeitosTemporarios.any((e) => e.ativo))
+                    ? T20BadgeTom.aviso
+                    : T20BadgeTom.neutro,
+              ),
+              const SizedBox(width: T20Space.xs),
+              Icon(Icons.chevron_right, color: tokens.textoSuave),
             ],
           ),
         ),
@@ -1374,12 +1305,15 @@ class _FichaScreenState extends State<FichaScreen> {
     FichaCubit cubit,
   ) {
     final tt = Theme.of(context).textTheme;
+    final tokens = context.t20;
+    final buscaNorm = ConditionEngine.normalizarBusca(_buscaPericia);
     final lista = calc.pericias.values.where((p) {
       if (_somenteTreinadas && !p.treinada) return false;
-      if (_buscaPericia.trim().isEmpty) return true;
-      return p.pericia.name
-          .toLowerCase()
-          .contains(_buscaPericia.trim().toLowerCase());
+      if (buscaNorm.isEmpty) return true;
+      return ConditionEngine.normalizarBusca(p.pericia.name)
+              .contains(buscaNorm) ||
+          ConditionEngine.normalizarBusca(p.pericia.atributo)
+              .contains(buscaNorm);
     }).toList();
 
     return Column(
@@ -1390,7 +1324,7 @@ class _FichaScreenState extends State<FichaScreen> {
             children: [
               TextField(
                 decoration: const InputDecoration(
-                  hintText: 'Buscar perícia...',
+                  hintText: 'Buscar perícia (sem precisar de acentos)...',
                   prefixIcon: Icon(Icons.search),
                 ),
                 onChanged: (v) => setState(() => _buscaPericia = v),
@@ -1440,49 +1374,70 @@ class _FichaScreenState extends State<FichaScreen> {
                     'Rolar ${item.pericia.name}, bônus ${item.totalFormatado}',
                 child: Row(
                   children: [
+                    Icon(
+                      item.bloqueadaSemTreino
+                          ? Icons.lock_outline
+                          : item.treinada
+                              ? Icons.check_circle
+                              : Icons.radio_button_unchecked,
+                      size: 18,
+                      color: item.treinada
+                          ? tokens.sucesso
+                          : item.bloqueadaSemTreino
+                              ? tokens.aviso
+                              : tokens.textoSuave,
+                    ),
+                    const SizedBox(width: T20Space.sm),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Row(
                             children: [
-                              Text(item.pericia.name, style: tt.titleSmall),
+                              Flexible(
+                                child: Text(
+                                  item.pericia.name,
+                                  style: tt.titleSmall,
+                                ),
+                              ),
                               const SizedBox(width: T20Space.xs),
                               Text(
                                 '(${item.pericia.atributo})',
-                                style: tt.bodySmall,
+                                style: tt.bodySmall?.copyWith(
+                                  color: tokens.textoSuave,
+                                ),
                               ),
                             ],
                           ),
-                          const SizedBox(height: T20Space.xs),
-                          Wrap(
-                            spacing: T20Space.xs,
-                            children: [
-                              if (item.treinada)
-                                const T20Badge(
-                                  texto: 'Treinada',
-                                  tom: T20BadgeTom.sucesso,
-                                ),
-                              if (item.bloqueadaSemTreino)
-                                const T20Badge(
-                                  texto: 'Somente treinada',
-                                  tom: T20BadgeTom.aviso,
-                                ),
-                              if (manual != 0)
-                                T20Badge(
-                                  texto:
-                                      'Manual ${manual > 0 ? '+$manual' : manual}',
-                                  tom: T20BadgeTom.destaque,
-                                ),
-                            ],
-                          ),
+                          if (item.bloqueadaSemTreino || manual != 0) ...[
+                            const SizedBox(height: 2),
+                            Wrap(
+                              spacing: T20Space.xs,
+                              children: [
+                                if (item.bloqueadaSemTreino)
+                                  const T20Badge(
+                                    texto: 'Exige treino',
+                                    tom: T20BadgeTom.aviso,
+                                  ),
+                                if (manual != 0)
+                                  T20Badge(
+                                    texto:
+                                        'Manual ${manual > 0 ? '+$manual' : manual}',
+                                    tom: T20BadgeTom.destaque,
+                                  ),
+                              ],
+                            ),
+                          ],
                         ],
                       ),
                     ),
+                    const SizedBox(width: T20Space.sm),
                     Text(
                       item.totalFormatado,
                       style: tt.titleLarge?.copyWith(
-                        color: context.t20.destaque,
+                        color: item.bloqueadaSemTreino
+                            ? tokens.textoSuave
+                            : tokens.destaque,
                       ),
                     ),
                   ],
@@ -1491,141 +1446,6 @@ class _FichaScreenState extends State<FichaScreen> {
             },
           ),
         ),
-      ],
-    );
-  }
-
-  Widget _buildAbaPoderes(
-    BuildContext context,
-    FichaState state,
-    FichaCalculada calc,
-    FichaCubit cubit,
-  ) {
-    final tt = Theme.of(context).textTheme;
-    final tokens = context.t20;
-    if (calc.poderes.isEmpty) {
-      return Center(
-        child: Text('Nenhum poder registrado na ficha.', style: tt.bodyMedium),
-      );
-    }
-
-    final pendentes =
-        calc.escolhasPendentes.where((e) => !e.resolvida).toList();
-    final ativas = calc.poderes
-        .where((p) => p.toggleCombate != null || p.pmManualCost != null)
-        .toList();
-    final passivas = calc.poderes
-        .where((p) => p.toggleCombate == null && p.pmManualCost == null)
-        .toList();
-
-    final grupos = <String, List<PoderAvaliado>>{
-      'Habilidades Raciais': [],
-      'Habilidades & Poderes de Classe': [],
-      'Poderes Concedidos': [],
-      'Poderes de Origem': [],
-      'Poderes Gerais & Tormenta': [],
-    };
-    for (final p in passivas) {
-      final chave = switch (p.poder.type) {
-        'habilidade_de_raca' => 'Habilidades Raciais',
-        'habilidade_classe' || 'poder_classe' =>
-          'Habilidades & Poderes de Classe',
-        'poder_concedido' => 'Poderes Concedidos',
-        'habilidade_unica_origem' => 'Poderes de Origem',
-        _ => 'Poderes Gerais & Tormenta',
-      };
-      grupos[chave]!.add(p);
-    }
-
-    Widget cardPoder(PoderAvaliado item) => Padding(
-          padding: const EdgeInsets.only(bottom: T20Space.sm),
-          child: T20SurfaceCard(
-            onTap: () => _mostrarDetalhePoder(context, item, cubit),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(item.poder.name, style: tt.titleMedium),
-                      const SizedBox(height: T20Space.xs),
-                      Wrap(
-                        spacing: T20Space.xs,
-                        runSpacing: T20Space.xs,
-                        children: [_badgeCamada(item)],
-                      ),
-                    ],
-                  ),
-                ),
-                if (item.pmManualCost != null)
-                  OutlinedButton(
-                    onPressed: () => cubit.gastarPmManual(
-                      item.poder.name,
-                      item.pmManualCost!,
-                    ),
-                    child: Text('Gastar ${item.pmManualCost} PM'),
-                  ),
-              ],
-            ),
-          ),
-        );
-
-    return ListView(
-      padding: const EdgeInsets.all(T20Space.lg),
-      children: [
-        if (pendentes.isNotEmpty) ...[
-          T20SurfaceCard(
-            enfase: true,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Escolhas pendentes (${pendentes.length})',
-                  style: tt.titleSmall?.copyWith(color: tokens.aviso),
-                ),
-                const SizedBox(height: T20Space.xs),
-                for (final pend in pendentes)
-                  Text('• ${pend.titulo}', style: tt.bodySmall),
-              ],
-            ),
-          ),
-          const SizedBox(height: T20Space.md),
-        ],
-        if (calc.totalPoderesTormentaEscalonamento > 0) ...[
-          Wrap(
-            spacing: T20Space.xs,
-            children: [
-              T20Badge(
-                texto:
-                    'Poderes da Tormenta: ${calc.totalPoderesTormentaEscalonamento}',
-                tom: T20BadgeTom.erro,
-              ),
-              if (calc.perdaCarismaTormenta > 0)
-                T20Badge(
-                  texto: 'Perda Tormenta: -${calc.perdaCarismaTormenta}',
-                  tom: T20BadgeTom.aviso,
-                ),
-            ],
-          ),
-          const SizedBox(height: T20Space.md),
-        ],
-        if (ativas.isNotEmpty) ...[
-          T20Secao(
-            titulo: 'Ativas & Ações de PM (${ativas.length})',
-            child: Column(children: [for (final item in ativas) cardPoder(item)]),
-          ),
-          const SizedBox(height: T20Space.md),
-        ],
-        for (final entry in grupos.entries)
-          if (entry.value.isNotEmpty) ...[
-            T20Secao(
-              titulo: '${entry.key} (${entry.value.length})',
-              child: Column(
-                children: [for (final item in entry.value) cardPoder(item)],
-              ),
-            ),
-            const SizedBox(height: T20Space.md),
-          ],
       ],
     );
   }
@@ -1636,217 +1456,15 @@ class _FichaScreenState extends State<FichaScreen> {
     FichaCalculada calc,
     FichaCubit cubit,
   ) {
-    final tt = Theme.of(context).textTheme;
-    final tokens = context.t20;
-    final concedidas = state.ficha.magiasConcedidasIds;
-
     return ListView(
       padding: const EdgeInsets.all(T20Space.lg),
       children: [
         // 1. Grimório (Contexto Magia)
-        T20Tema(
-          contexto: T20Contexto.magia,
-          child: Builder(
-            builder: (magiaCtx) {
-              final mTt = Theme.of(magiaCtx).textTheme;
-              final mTokens = magiaCtx.t20;
-              return T20SurfaceCard(
-                enfase: true,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text('Grimório', style: mTt.titleLarge),
-                        Wrap(
-                          spacing: T20Space.xs,
-                          children: [
-                            for (final cd in state.cdMagias.entries)
-                              T20Badge(
-                                texto: 'CD ${cd.value} (${cd.key})',
-                                tom: T20BadgeTom.magia,
-                              ),
-                          ],
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: T20Space.xs),
-                    Text(
-                      'Magias são lançadas manualmente — toque para ver execução, resistência, aprimoramentos e gastar PM.',
-                      style: mTt.bodySmall?.copyWith(color: mTokens.textoSuave),
-                    ),
-                    const SizedBox(height: T20Space.sm),
-                    if (state.magiasConhecidas.isEmpty)
-                      Text('Nenhuma magia conhecida.', style: mTt.bodySmall)
-                    else
-                      for (final magia in state.magiasConhecidas)
-                        ListTile(
-                          contentPadding: EdgeInsets.zero,
-                          onTap: () => _abrirDetalheMagia(
-                            context,
-                            magia,
-                            cubit,
-                            concedidas.contains(magia.id),
-                            state.pmAtual,
-                          ),
-                          title: Text(magia.name, style: mTt.titleSmall),
-                          subtitle: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                '${magia.circle}º círculo • ${magia.escolaFormatada} • ${magia.execucaoFormatada} • ${magia.alcanceFormatado}',
-                                style: mTt.bodySmall,
-                              ),
-                              if (magia.description.isNotEmpty)
-                                Text(
-                                  magia.description,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: mTt.bodySmall?.copyWith(
-                                    color: mTokens.textoSuave,
-                                  ),
-                                ),
-                            ],
-                          ),
-                          trailing: concedidas.contains(magia.id)
-                              ? const T20Badge(
-                                  texto: 'Concedida',
-                                  tom: T20BadgeTom.sucesso,
-                                )
-                              : const Icon(Icons.chevron_right),
-                        ),
-                  ],
-                ),
-              );
-            },
-          ),
-        ),
+        SecaoGrimorio(state: state, calc: calc, cubit: cubit),
         const SizedBox(height: T20Space.lg),
 
-        // 2. Armas & Proteções (mais usados na mesa primeiro)
-        T20Secao(
-          titulo: 'Armas & Proteções',
-          subtitulo:
-              'Carga ${_formatarCarga(state.cargaAtual)} / ${calc.cargaMaxima.total} esp.',
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (state.armaduraEquipada != null)
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(state.armaduraEquipada!.name),
-                  subtitle: Text(
-                    'Defesa +${state.armaduraEquipada!.defenseBonus} • Pen. ${state.armaduraEquipada!.armorPenalty}',
-                  ),
-                ),
-              if (state.escudoEquipado != null)
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(state.escudoEquipado!.name),
-                  subtitle: Text(
-                    'Defesa +${state.escudoEquipado!.defenseBonus} • Pen. ${state.escudoEquipado!.armorPenalty}',
-                  ),
-                ),
-              for (var i = 0; i < state.ficha.armas.length; i++) ...[
-                Builder(
-                  builder: (_) {
-                    final item = state.ficha.armas[i];
-                    final arma = state.armasEquipadas
-                        .where((a) => a.id == item.id)
-                        .firstOrNull;
-                    return ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(arma?.name ?? item.id),
-                      subtitle: Text(
-                        '${arma?.damage ?? "-"} (${arma?.critical ?? "x2"})${item.melhorias.isNotEmpty ? ' • ${item.melhorias.join(", ")}' : ''}',
-                      ),
-                      trailing: FilterChip(
-                        label: Text(item.equipado ? 'Equipada' : 'Guardada'),
-                        selected: item.equipado,
-                        onSelected: (_) => cubit.alternarEquipadoArma(i),
-                      ),
-                    );
-                  },
-                ),
-              ],
-              if (state.armaduraEquipada == null &&
-                  state.escudoEquipado == null &&
-                  state.ficha.armas.isEmpty)
-                Text('Nenhuma arma ou armadura equipada.', style: tt.bodySmall),
-            ],
-          ),
-        ),
-        const SizedBox(height: T20Space.lg),
-
-        // 3. Mochila & Itens
-        T20Secao(
-          titulo: 'Mochila & Itens (${state.ficha.itens.length})',
-          child: state.ficha.itens.isEmpty
-              ? Text('Nenhum item registrado.', style: tt.bodySmall)
-              : Column(
-                  children: [
-                    for (var i = 0; i < state.ficha.itens.length; i++)
-                      Builder(
-                        builder: (_) {
-                          final item = state.ficha.itens[i];
-                          final entry = state.itensCatalogo[item.id];
-                          return ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: Text(entry?.name ?? _capitalizar(item.id)),
-                            subtitle: Text(
-                              item.equipado ? 'Equipado' : 'Na mochila',
-                              style: tt.bodySmall,
-                            ),
-                            trailing: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                IconButton(
-                                  tooltip: 'Diminuir quantidade',
-                                  onPressed: () =>
-                                      cubit.ajustarQuantidadeItem(i, -1),
-                                  icon: const Icon(Icons.remove_circle_outline),
-                                ),
-                                Text('${item.quantidade}', style: tt.titleSmall),
-                                IconButton(
-                                  tooltip: 'Aumentar quantidade',
-                                  onPressed: () =>
-                                      cubit.ajustarQuantidadeItem(i, 1),
-                                  icon: const Icon(Icons.add_circle_outline),
-                                ),
-                              ],
-                            ),
-                            onTap: () => cubit.alternarEquipadoItem(i),
-                          );
-                        },
-                      ),
-                  ],
-                ),
-        ),
-        const SizedBox(height: T20Space.lg),
-
-        // 4. Riqueza (baixa frequência no turno)
-        T20SurfaceCard(
-          onTap: () => _editarTibares(context, state),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text('Tibares (T\$)', style: tt.titleSmall),
-              Row(
-                children: [
-                  Text(
-                    'T\$ ${state.ficha.tibares}',
-                    style: tt.titleMedium?.copyWith(
-                      color: tokens.destaque,
-                    ),
-                  ),
-                  const SizedBox(width: T20Space.xs),
-                  const Icon(Icons.edit_outlined, size: 18),
-                ],
-              ),
-            ],
-          ),
-        ),
+        // 2. Armas, Proteções, Mochila & Tibares
+        SecaoInventario(state: state, calc: calc, cubit: cubit),
       ],
     );
   }
@@ -1888,6 +1506,247 @@ class _StepperLinha extends StatelessWidget {
       ],
     );
   }
+}
+
+Future<void> _abrirModalLevelUp(
+  BuildContext context,
+  FichaState state,
+  FichaCubit cubit,
+) async {
+  final ficha = state.ficha;
+  if (ficha.nivelTotal >= 20) return;
+
+  final classesDisponiveis = state.todasClassesCatalogo;
+  if (classesDisponiveis.isEmpty) return;
+
+  String classeSelecionadaId = ficha.classes.isNotEmpty
+      ? ficha.classes.first.classeId
+      : classesDisponiveis.first.id;
+  String? poderSelecionadoId;
+  String? magiaSelecionadaId;
+  String? atributoSelecionado;
+  final periciasMulticlasse = <String>[];
+
+  await showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    builder: (ctx) {
+      return StatefulBuilder(
+        builder: (ctx, setModalState) {
+          final cs = Theme.of(ctx).colorScheme;
+          final tt = Theme.of(ctx).textTheme;
+          final classeAtual = ficha.classes
+              .where((c) => c.classeId == classeSelecionadaId)
+              .firstOrNull;
+          final isMulticlasse = classeAtual == null;
+          final novoNivelClasse = (classeAtual?.nivel ?? 0) + 1;
+          final novoNivelTotal = ficha.nivelTotal + 1;
+
+          final poderesAtuais = ficha.classes
+              .expand((c) => c.poderesEscolhidosIds)
+              .toSet();
+          final poderesElegiveis = state.todosPoderesCatalogo.where((p) {
+            if (poderesAtuais.contains(p.id) &&
+                !p.id.startsWith('aumento_de_atributo')) {
+              return false;
+            }
+            if (p.type == 'poder_classe' && p.classId != classeSelecionadaId) {
+              return false;
+            }
+            return true;
+          }).toList();
+
+          final ganhaMagia = AprendizadoMagiaService.magiasGanhasNoNivel(
+                classeSelecionadaId,
+                novoNivelClasse,
+                caminhoArcanista: classeAtual?.caminho,
+              ) >
+              0;
+          final circuloMax = AprendizadoMagiaService.circuloMaximoClasse(
+            classeSelecionadaId,
+            novoNivelClasse,
+          );
+          final magiasElegiveis = ganhaMagia
+              ? state.todasMagiasCatalogo
+                  .where(
+                    (m) =>
+                        (int.tryParse(m.circle) ?? 99) <= circuloMax &&
+                        !ficha.magiasConhecidasIds.contains(m.id),
+                  )
+                  .toList()
+              : const [];
+
+          final precisaAtributo = poderSelecionadoId != null &&
+              poderSelecionadoId!.startsWith('aumento_de_atributo');
+
+          return Padding(
+            padding: EdgeInsets.fromLTRB(
+              T20Space.md,
+              T20Space.md,
+              T20Space.md,
+              T20Space.md + MediaQuery.viewInsetsOf(ctx).bottom,
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Subir para Nível $novoNivelTotal',
+                          style: tt.titleLarge,
+                        ),
+                      ),
+                      T20Badge(
+                        texto: isMulticlasse
+                            ? 'Multiclasse (Nv 1)'
+                            : 'Nível $novoNivelClasse',
+                        tom: T20BadgeTom.destaque,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: T20Space.md),
+                  DropdownButtonFormField<String>(
+                    initialValue: classeSelecionadaId,
+                    decoration: const InputDecoration(
+                      labelText: 'Classe',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: classesDisponiveis
+                        .map(
+                          (c) => DropdownMenuItem(
+                            value: c.id,
+                            child: Text(
+                              ficha.classes.any((fc) => fc.classeId == c.id)
+                                  ? '${c.name} (atual)'
+                                  : '${c.name} (multiclasse)',
+                            ),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (v) {
+                      if (v == null) return;
+                      setModalState(() {
+                        classeSelecionadaId = v;
+                        poderSelecionadoId = null;
+                        magiaSelecionadaId = null;
+                        periciasMulticlasse.clear();
+                      });
+                    },
+                  ),
+                  const SizedBox(height: T20Space.md),
+                  if (poderesElegiveis.isNotEmpty) ...[
+                    DropdownButtonFormField<String?>(
+                      initialValue: poderSelecionadoId,
+                      decoration: const InputDecoration(
+                        labelText: 'Poder (opcional)',
+                        border: OutlineInputBorder(),
+                      ),
+                      items: [
+                        const DropdownMenuItem<String?>(
+                          value: null,
+                          child: Text('Nenhum poder selecionado'),
+                        ),
+                        ...poderesElegiveis.take(60).map(
+                              (p) => DropdownMenuItem<String?>(
+                                value: p.id,
+                                child: Text(
+                                  p.name,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ),
+                      ],
+                      onChanged: (v) => setModalState(() {
+                        poderSelecionadoId = v;
+                        if (v == null || !v.startsWith('aumento_de_atributo')) {
+                          atributoSelecionado = null;
+                        }
+                      }),
+                    ),
+                    const SizedBox(height: T20Space.md),
+                  ],
+                  if (precisaAtributo) ...[
+                    DropdownButtonFormField<String>(
+                      initialValue: atributoSelecionado,
+                      decoration: const InputDecoration(
+                        labelText: 'Atributo para aumentar (+1)',
+                        border: OutlineInputBorder(),
+                      ),
+                      items: const ['FOR', 'DES', 'CON', 'INT', 'SAB', 'CAR']
+                          .map(
+                            (sigla) => DropdownMenuItem(
+                              value: sigla,
+                              child: Text(sigla),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (v) =>
+                          setModalState(() => atributoSelecionado = v),
+                    ),
+                    const SizedBox(height: T20Space.md),
+                  ],
+                  if (ganhaMagia && magiasElegiveis.isNotEmpty) ...[
+                    DropdownButtonFormField<String?>(
+                      initialValue: magiaSelecionadaId,
+                      decoration: InputDecoration(
+                        labelText: 'Nova magia (até $circuloMaxº círculo)',
+                        border: const OutlineInputBorder(),
+                      ),
+                      items: [
+                        const DropdownMenuItem<String?>(
+                          value: null,
+                          child: Text('Nenhuma magia selecionada'),
+                        ),
+                        ...magiasElegiveis.take(60).map(
+                              (m) => DropdownMenuItem<String?>(
+                                value: m.id,
+                                child: Text(
+                                  '${m.name} (${m.circle}º)',
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ),
+                      ],
+                      onChanged: (v) =>
+                          setModalState(() => magiaSelecionadaId = v),
+                    ),
+                    const SizedBox(height: T20Space.md),
+                  ],
+                  if (isMulticlasse) ...[
+                    Text(
+                      'Multiclasse: você pode escolher 1 perícia da nova classe.',
+                      style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant),
+                    ),
+                    const SizedBox(height: T20Space.sm),
+                  ],
+                  FilledButton.icon(
+                    onPressed: () async {
+                      await cubit.subirNivel(
+                        classeId: classeSelecionadaId,
+                        poderId: poderSelecionadoId,
+                        magiaId: magiaSelecionadaId,
+                        aumentoAtributoSigla: atributoSelecionado,
+                        periciasMulticlasseIds: periciasMulticlasse.isEmpty
+                            ? null
+                            : periciasMulticlasse,
+                      );
+                      if (ctx.mounted) Navigator.pop(ctx);
+                    },
+                    icon: const Icon(Icons.check),
+                    label: const Text('Confirmar Level Up'),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      );
+    },
+  );
 }
 
 String _formatarCarga(double v) =>
