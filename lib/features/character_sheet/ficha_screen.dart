@@ -71,6 +71,98 @@ class _FichaScreenState extends State<FichaScreen> {
     );
   }
 
+  void _abrirModalRecursoVital(
+    BuildContext context, {
+    required String titulo,
+    required int atual,
+    required ValorCalculado valorMax,
+    required Future<void> Function(int delta) onAplicarDelta,
+  }) {
+    final tt = Theme.of(context).textTheme;
+    final ctrl = TextEditingController();
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => Padding(
+        padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
+        child: SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(T20Space.lg),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(titulo, style: tt.headlineSmall),
+                    Text(
+                      '$atual / ${valorMax.total}',
+                      style: tt.titleLarge?.copyWith(color: ctx.t20.destaque),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: T20Space.md),
+                Wrap(
+                  spacing: T20Space.xs,
+                  runSpacing: T20Space.xs,
+                  children: [
+                    for (final d in const [-10, -5, -1, 1, 5, 10])
+                      ActionChip(
+                        label: Text(d > 0 ? '+$d' : '$d'),
+                        onPressed: () {
+                          Navigator.of(ctx).pop();
+                          onAplicarDelta(d);
+                        },
+                      ),
+                  ],
+                ),
+                const SizedBox(height: T20Space.md),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: ctrl,
+                        keyboardType: const TextInputType.numberWithOptions(
+                          signed: true,
+                        ),
+                        decoration: const InputDecoration(
+                          labelText: 'Valor (ex.: -12 ou +8)',
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: T20Space.sm),
+                    FilledButton(
+                      onPressed: () {
+                        final v = int.tryParse(ctrl.text.trim());
+                        Navigator.of(ctx).pop();
+                        if (v != null && v != 0) onAplicarDelta(v);
+                      },
+                      child: const Text('Aplicar'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: T20Space.md),
+                const Divider(),
+                for (final p in valorMax.parcelas)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(p.rotulo, style: tt.bodySmall),
+                        Text(p.valorFormatado, style: tt.labelLarge),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   void _rolarPericia(
     BuildContext context,
     PericiaCalculada pericia,
@@ -402,6 +494,7 @@ class _FichaScreenState extends State<FichaScreen> {
     MagiaEntry magia,
     FichaCubit cubit,
     bool concedida,
+    int pmAtual,
   ) {
     showModalBottomSheet<void>(
       context: context,
@@ -534,12 +627,21 @@ class _FichaScreenState extends State<FichaScreen> {
                             const SizedBox(width: T20Space.sm),
                             Expanded(
                               child: FilledButton.icon(
-                                onPressed: () {
-                                  Navigator.of(sheetCtx).pop();
-                                  cubit.gastarPmManual(magia.name, custoPm);
-                                },
+                                onPressed: pmAtual >= custoPm
+                                    ? () {
+                                        Navigator.of(sheetCtx).pop();
+                                        cubit.gastarPmManual(
+                                          magia.name,
+                                          custoPm,
+                                        );
+                                      }
+                                    : null,
                                 icon: const Icon(Icons.auto_fix_high),
-                                label: Text('Lançar (-$custoPm PM)'),
+                                label: Text(
+                                  pmAtual >= custoPm
+                                      ? 'Lançar (-$custoPm PM)'
+                                      : 'PM insuficiente ($pmAtual/$custoPm)',
+                                ),
                               ),
                             ),
                           ],
@@ -857,17 +959,63 @@ class _FichaScreenState extends State<FichaScreen> {
                           titulo: 'Defesa',
                           valor: calc.defesa,
                         ),
-                        onTapPv: () => _mostrarBreakdown(
+                        onTapPv: () => _abrirModalRecursoVital(
                           context,
-                          titulo: 'PV máximo',
-                          valor: calc.pvMax,
+                          titulo: 'Pontos de Vida (PV)',
+                          atual: state.pvAtual,
+                          valorMax: calc.pvMax,
+                          onAplicarDelta: cubit.ajustarPv,
                         ),
-                        onTapPm: () => _mostrarBreakdown(
+                        onTapPm: () => _abrirModalRecursoVital(
                           context,
-                          titulo: 'PM máximo',
-                          valor: calc.pmMax,
+                          titulo: 'Pontos de Mana (PM)',
+                          atual: state.pmAtual,
+                          valorMax: calc.pmMax,
+                          onAplicarDelta: cubit.ajustarPm,
                         ),
                       ),
+                      if (state.ficha.condicoesAtivasIds.isNotEmpty)
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: T20Space.md,
+                            vertical: T20Space.xs,
+                          ),
+                          decoration: BoxDecoration(
+                            color: context.t20.superficieAlt,
+                            border: Border(
+                              bottom: BorderSide(
+                                color: context.t20.bordaSutil,
+                                width: T20Stroke.sutil,
+                              ),
+                            ),
+                          ),
+                          child: SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              children: [
+                                for (final cId
+                                    in state.ficha.condicoesAtivasIds) ...[
+                                  GestureDetector(
+                                    onTap: () =>
+                                        _abrirSeletorCondicoes(context, state),
+                                    child: T20Badge(
+                                      texto: cId == 'caido'
+                                          ? 'Caído: Def ${calc.defesa.total - 5} CaC / ${calc.defesa.total + 5} Dist • Desl. 1,5m'
+                                          : (state.todasCondicoes
+                                                  .where((c) => c.id == cId)
+                                                  .firstOrNull
+                                                  ?.name ??
+                                              cId),
+                                      tom: T20BadgeTom.aviso,
+                                    ),
+                                  ),
+                                  const SizedBox(width: T20Space.xs),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ),
                       Expanded(
                         child: switch (_abaAtual) {
                           0 => _buildAbaGeral(context, state, calc, cubit),
@@ -1038,7 +1186,15 @@ class _FichaScreenState extends State<FichaScreen> {
           spacing: T20Space.sm,
           runSpacing: T20Space.sm,
           children: [
-            T20Badge(texto: 'Deslocamento ${calc.deslocamentoMetros.total}m'),
+            T20Badge(
+              texto: f.condicoesAtivasIds.contains('caido') &&
+                      !f.condicoesAtivasIds.contains('imovel')
+                  ? 'Deslocamento 1,5m (Caído)'
+                  : 'Deslocamento ${calc.deslocamentoMetros.total}m',
+              tom: f.condicoesAtivasIds.contains('caido')
+                  ? T20BadgeTom.aviso
+                  : T20BadgeTom.neutro,
+            ),
             T20Badge(
               texto:
                   'Carga ${_formatarCarga(state.cargaAtual)} / ${calc.cargaMaxima.total} esp.',
@@ -1355,6 +1511,13 @@ class _FichaScreenState extends State<FichaScreen> {
 
     final pendentes =
         calc.escolhasPendentes.where((e) => !e.resolvida).toList();
+    final ativas = calc.poderes
+        .where((p) => p.toggleCombate != null || p.pmManualCost != null)
+        .toList();
+    final passivas = calc.poderes
+        .where((p) => p.toggleCombate == null && p.pmManualCost == null)
+        .toList();
+
     final grupos = <String, List<PoderAvaliado>>{
       'Habilidades Raciais': [],
       'Habilidades & Poderes de Classe': [],
@@ -1362,7 +1525,7 @@ class _FichaScreenState extends State<FichaScreen> {
       'Poderes de Origem': [],
       'Poderes Gerais & Tormenta': [],
     };
-    for (final p in calc.poderes) {
+    for (final p in passivas) {
       final chave = switch (p.poder.type) {
         'habilidade_de_raca' => 'Habilidades Raciais',
         'habilidade_classe' || 'poder_classe' =>
@@ -1373,6 +1536,39 @@ class _FichaScreenState extends State<FichaScreen> {
       };
       grupos[chave]!.add(p);
     }
+
+    Widget cardPoder(PoderAvaliado item) => Padding(
+          padding: const EdgeInsets.only(bottom: T20Space.sm),
+          child: T20SurfaceCard(
+            onTap: () => _mostrarDetalhePoder(context, item, cubit),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(item.poder.name, style: tt.titleMedium),
+                      const SizedBox(height: T20Space.xs),
+                      Wrap(
+                        spacing: T20Space.xs,
+                        runSpacing: T20Space.xs,
+                        children: [_badgeCamada(item)],
+                      ),
+                    ],
+                  ),
+                ),
+                if (item.pmManualCost != null)
+                  OutlinedButton(
+                    onPressed: () => cubit.gastarPmManual(
+                      item.poder.name,
+                      item.pmManualCost!,
+                    ),
+                    child: Text('Gastar ${item.pmManualCost} PM'),
+                  ),
+              ],
+            ),
+          ),
+        );
 
     return ListView(
       padding: const EdgeInsets.all(T20Space.lg),
@@ -1413,46 +1609,19 @@ class _FichaScreenState extends State<FichaScreen> {
           ),
           const SizedBox(height: T20Space.md),
         ],
+        if (ativas.isNotEmpty) ...[
+          T20Secao(
+            titulo: 'Ativas & Ações de PM (${ativas.length})',
+            child: Column(children: [for (final item in ativas) cardPoder(item)]),
+          ),
+          const SizedBox(height: T20Space.md),
+        ],
         for (final entry in grupos.entries)
           if (entry.value.isNotEmpty) ...[
             T20Secao(
               titulo: '${entry.key} (${entry.value.length})',
               child: Column(
-                children: [
-                  for (final item in entry.value)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: T20Space.sm),
-                      child: T20SurfaceCard(
-                        onTap: () => _mostrarDetalhePoder(context, item, cubit),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(item.poder.name, style: tt.titleMedium),
-                                  const SizedBox(height: T20Space.xs),
-                                  Wrap(
-                                    spacing: T20Space.xs,
-                                    runSpacing: T20Space.xs,
-                                    children: [_badgeCamada(item)],
-                                  ),
-                                ],
-                              ),
-                            ),
-                            if (item.pmManualCost != null)
-                              OutlinedButton(
-                                onPressed: () => cubit.gastarPmManual(
-                                  item.poder.name,
-                                  item.pmManualCost!,
-                                ),
-                                child: Text('Gastar ${item.pmManualCost} PM'),
-                              ),
-                          ],
-                        ),
-                      ),
-                    ),
-                ],
+                children: [for (final item in entry.value) cardPoder(item)],
               ),
             ),
             const SizedBox(height: T20Space.md),
@@ -1519,11 +1688,26 @@ class _FichaScreenState extends State<FichaScreen> {
                             magia,
                             cubit,
                             concedidas.contains(magia.id),
+                            state.pmAtual,
                           ),
                           title: Text(magia.name, style: mTt.titleSmall),
-                          subtitle: Text(
-                            '${magia.circle}º círculo • ${magia.escolaFormatada} • ${magia.execucaoFormatada} • ${magia.alcanceFormatado}',
-                            style: mTt.bodySmall,
+                          subtitle: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '${magia.circle}º círculo • ${magia.escolaFormatada} • ${magia.execucaoFormatada} • ${magia.alcanceFormatado}',
+                                style: mTt.bodySmall,
+                              ),
+                              if (magia.description.isNotEmpty)
+                                Text(
+                                  magia.description,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: mTt.bodySmall?.copyWith(
+                                    color: mTokens.textoSuave,
+                                  ),
+                                ),
+                            ],
                           ),
                           trailing: concedidas.contains(magia.id)
                               ? const T20Badge(
@@ -1540,35 +1724,14 @@ class _FichaScreenState extends State<FichaScreen> {
         ),
         const SizedBox(height: T20Space.lg),
 
-        // 2. Equipamento & Riqueza
+        // 2. Armas & Proteções (mais usados na mesa primeiro)
         T20Secao(
-          titulo: 'Equipamento & Riqueza',
+          titulo: 'Armas & Proteções',
           subtitulo:
               'Carga ${_formatarCarga(state.cargaAtual)} / ${calc.cargaMaxima.total} esp.',
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              T20SurfaceCard(
-                onTap: () => _editarTibares(context, state),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text('Tibares (T\$)', style: tt.titleSmall),
-                    Row(
-                      children: [
-                        Text(
-                          'T\$ ${state.ficha.tibares}',
-                          style: tt.titleMedium?.copyWith(
-                            color: tokens.destaque,
-                          ),
-                        ),
-                        const SizedBox(width: T20Space.xs),
-                        const Icon(Icons.edit_outlined, size: 18),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
               if (state.armaduraEquipada != null)
                 ListTile(
                   contentPadding: EdgeInsets.zero,
@@ -1607,12 +1770,16 @@ class _FichaScreenState extends State<FichaScreen> {
                   },
                 ),
               ],
+              if (state.armaduraEquipada == null &&
+                  state.escudoEquipado == null &&
+                  state.ficha.armas.isEmpty)
+                Text('Nenhuma arma ou armadura equipada.', style: tt.bodySmall),
             ],
           ),
         ),
         const SizedBox(height: T20Space.lg),
 
-        // 3. Mochila / Itens
+        // 3. Mochila & Itens
         T20Secao(
           titulo: 'Mochila & Itens (${state.ficha.itens.length})',
           child: state.ficha.itens.isEmpty
@@ -1655,6 +1822,30 @@ class _FichaScreenState extends State<FichaScreen> {
                       ),
                   ],
                 ),
+        ),
+        const SizedBox(height: T20Space.lg),
+
+        // 4. Riqueza (baixa frequência no turno)
+        T20SurfaceCard(
+          onTap: () => _editarTibares(context, state),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text('Tibares (T\$)', style: tt.titleSmall),
+              Row(
+                children: [
+                  Text(
+                    'T\$ ${state.ficha.tibares}',
+                    style: tt.titleMedium?.copyWith(
+                      color: tokens.destaque,
+                    ),
+                  ),
+                  const SizedBox(width: T20Space.xs),
+                  const Icon(Icons.edit_outlined, size: 18),
+                ],
+              ),
+            ],
+          ),
         ),
       ],
     );
