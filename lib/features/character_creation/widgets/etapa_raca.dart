@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
+import '../../../core/rules/prerequisite_validator.dart';
 import '../../../core/rules/regras_atributos.dart';
 import '../../../data/compendium/models/compendium_models.dart';
 import '../../../design/components/t20_components.dart';
@@ -162,9 +163,13 @@ class EtapaRaca extends StatelessWidget {
                         ),
                         if (selected) ...[
                           const SizedBox(width: T20Space.xs),
-                          const T20Badge(
-                            texto: 'Escolhida',
-                            tom: T20BadgeTom.sucesso,
+                          T20Badge(
+                            texto: state.validarEtapa(0) != null
+                                ? 'Pendência'
+                                : 'Escolhida',
+                            tom: state.validarEtapa(0) != null
+                                ? T20BadgeTom.aviso
+                                : T20BadgeTom.sucesso,
                           ),
                         ],
                       ],
@@ -429,7 +434,34 @@ class _TelaDetalheRacaState extends State<_TelaDetalheRaca> {
                       ],
                       if (raca.id == 'silfide') ...[
                         const SizedBox(height: T20Space.lg),
-                        _buildMagiaDasFadasSilfide(context, state, cubit),
+                        _buildSeletorMagiasRaca(
+                          context,
+                          state,
+                          cubit,
+                          racaId: 'silfide',
+                          hookChave: 'silfide_magias',
+                          titulo: 'Magia das Fadas',
+                          opcoesIds: const ['criar_ilusao', 'enfeiticar', 'luz', 'sono'],
+                        ),
+                      ],
+                      if (raca.id == 'sereia_tritao') ...[
+                        const SizedBox(height: T20Space.lg),
+                        _buildSeletorMagiasRaca(
+                          context,
+                          state,
+                          cubit,
+                          racaId: 'sereia_tritao',
+                          hookChave: 'sereia_magias',
+                          titulo: 'Canção dos Mares',
+                          opcoesIds: const [
+                            'amedrontar',
+                            'comando',
+                            'despedacar',
+                            'enfeiticar',
+                            'hipnotismo',
+                            'sono',
+                          ],
+                        ),
                       ],
                       if (raca.racialAbilities.isNotEmpty) ...[
                         const SizedBox(height: T20Space.lg),
@@ -657,6 +689,7 @@ class _TelaDetalheRacaState extends State<_TelaDetalheRaca> {
                   atualId: poderId,
                   titulo: 'Escolher poder da Tormenta',
                   mostrarCategorias: false,
+                  bloquearPorRequisitos: false,
                 );
                 if (escolhido != null) {
                   await _garantirRaca(state, cubit, 'lefou');
@@ -695,10 +728,20 @@ class _TelaDetalheRacaState extends State<_TelaDetalheRaca> {
     final textTheme = Theme.of(context).textTheme;
 
     // Habilidades raciais de raças humanoides disponíveis para Osteon.
+    const naoHumanoides = {
+      'osteon',
+      'golem',
+      'lefou',
+      'aggelus',
+      'sulfure',
+      'qareen',
+      'silfide',
+      'sereia_tritao',
+    };
     final habilidadesAntigas = <PoderEntry>[];
     final vistos = <String>{};
     for (final r in state.racas) {
-      if (r.id == 'osteon' || r.id == 'golem' || r.id == 'lefou') continue;
+      if (naoHumanoides.contains(r.id)) continue;
       for (final id in r.racialAbilities) {
         if (vistos.add(id)) {
           final entry = state.resolverPoder(id);
@@ -787,6 +830,7 @@ class _TelaDetalheRacaState extends State<_TelaDetalheRaca> {
                   state: state,
                   poderes: todos,
                   atualId: poderId,
+                  bloquearPorRequisitos: false,
                 );
                 if (escolhido != null) {
                   await _garantirRaca(state, cubit, 'osteon');
@@ -930,6 +974,7 @@ class _TelaDetalheRacaState extends State<_TelaDetalheRaca> {
                     state: state,
                     poderes: todos,
                     atualId: poderId,
+                    bloquearPorRequisitos: false,
                   );
                   if (escolhido != null) {
                     await _garantirRaca(state, cubit, 'golem');
@@ -1019,14 +1064,17 @@ class _TelaDetalheRacaState extends State<_TelaDetalheRaca> {
     );
   }
 
-  Widget _buildMagiaDasFadasSilfide(
+  Widget _buildSeletorMagiasRaca(
     BuildContext context,
     WizardState state,
-    WizardCubit cubit,
-  ) {
-    const opcoesIds = ['criar_ilusao', 'enfeiticar', 'luz', 'sono'];
+    WizardCubit cubit, {
+    required String racaId,
+    required String hookChave,
+    required String titulo,
+    required List<String> opcoesIds,
+  }) {
     final escolhidas =
-        (state.rascunho.escolhasHooks['silfide_magias'] as List?)
+        (state.rascunho.escolhasHooks[hookChave] as List?)
                 ?.cast<String>() ??
             const <String>[];
     final magiasOpcoes = state.magiasPrimeiroCirculo
@@ -1036,7 +1084,7 @@ class _TelaDetalheRacaState extends State<_TelaDetalheRaca> {
     final textTheme = Theme.of(context).textTheme;
 
     return T20Secao(
-      titulo: 'Magia das Fadas (${escolhidas.length}/2)',
+      titulo: '$titulo (${escolhidas.length}/2)',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1054,14 +1102,14 @@ class _TelaDetalheRacaState extends State<_TelaDetalheRaca> {
                 enfase: sel,
                 onTap: podeTocar
                     ? () async {
-                        await _garantirRaca(state, cubit, 'silfide');
+                        await _garantirRaca(state, cubit, racaId);
                         final nova = List<String>.from(escolhidas);
                         if (sel) {
                           nova.remove(m.id);
                         } else if (nova.length < 2) {
                           nova.add(m.id);
                         }
-                        await cubit.definirEscolhaHook('silfide_magias', nova);
+                        await cubit.definirEscolhaHook(hookChave, nova);
                       }
                     : null,
                 child: Column(
@@ -1204,7 +1252,8 @@ class _TelaDetalheRacaState extends State<_TelaDetalheRaca> {
               rotulo: 'Poder Geral (Versátil)',
               titulo: poder?.name ?? 'Toque para escolher um poder geral',
               badgeTexto: poder == null ? null : rotuloCategoriaPoderT20(poder.type),
-              subtitulo: poder == null ? null : _resumoPrerequisitos(poder),
+              subtitulo:
+                  poder == null ? null : _resumoPrerequisitos(state, poder),
               descricao: poder?.description,
               selecionado: poder != null,
               onTap: () async {
@@ -1217,6 +1266,7 @@ class _TelaDetalheRacaState extends State<_TelaDetalheRaca> {
                   state: state,
                   poderes: todosGerais,
                   atualId: poderId,
+                  bloquearPorRequisitos: false,
                 );
                 if (escolhido != null) {
                   await garantirHumano();
@@ -1237,31 +1287,18 @@ class _TelaDetalheRacaState extends State<_TelaDetalheRaca> {
   }
 }
 
-String _resumoPrerequisitos(PoderEntry poder) {
-  if (poder.prerequisites.isEmpty) return '';
-  final partes = <String>[];
-  for (final req in poder.prerequisites) {
-    if (req is! Map) continue;
-    final tipo = req['type']?.toString() ?? '';
-    if (tipo == 'attribute') {
-      final attr = _siglaAtributo(req['attribute']?.toString() ?? '');
-      final val = req['value']?.toString() ?? '';
-      if (attr.isNotEmpty && val.isNotEmpty) partes.add('$attr $val');
-    } else if (tipo == 'skill') {
-      final skill = req['skill']?.toString() ?? '';
-      if (skill.isNotEmpty) partes.add('Treinado em ${_formatarIdFallback(skill)}');
-    } else if (tipo == 'power') {
-      final pid = req['power']?.toString() ?? '';
-      if (pid.isNotEmpty) partes.add(_formatarIdFallback(pid));
-    } else if (tipo == 'level') {
-      final val = req['value']?.toString() ?? '';
-      if (val.isNotEmpty) partes.add('Nível $val');
-    } else if (req['description'] is String &&
-        (req['description'] as String).isNotEmpty) {
-      partes.add(req['description'] as String);
-    }
-  }
-  return partes.isEmpty ? '' : 'Pré-requisitos: ${partes.join(', ')}';
+String _resumoPrerequisitos(WizardState state, PoderEntry poder) {
+  final calc = state.calculada;
+  if (calc == null) return '';
+  final eleg = const PrerequisiteValidator().validar(
+    ficha: state.rascunho,
+    calculada: calc,
+    poder: poder,
+    classe: state.classeSelecionada,
+    poderesPorId: state.poderesPorId,
+  );
+  if (eleg.pendencias.isEmpty) return '';
+  return 'Pendente: ${eleg.pendencias.map((r) => r.descricao).join(', ')}';
 }
 
 String _siglaAtributo(String chave) {

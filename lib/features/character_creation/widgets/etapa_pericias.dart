@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../../design/components/t20_components.dart';
 import '../../../design/theme/t20_tokens.dart';
 import '../wizard_cubit.dart';
+import 'seletores_t20_modals.dart';
 
 /// Etapa 6 — Perícias (respeita obrigatórias da classe, limite da classe, extras de INT e extras de Raça/Origem).
 class EtapaPericias extends StatelessWidget {
@@ -44,16 +45,6 @@ class EtapaPericias extends StatelessWidget {
 
     final calcPorId = state.calculada?.pericias ?? const {};
 
-    String labelBadgePericia(String id) {
-      final entry = state.resolverPericia(id);
-      final calc = calcPorId[id];
-      final nome = entry?.name ?? id;
-      final atr = entry?.atributo.toUpperCase();
-      final base = atr == null ? nome : '$nome · $atr';
-      if (calc == null) return base;
-      return '$base (${calc.totalFormatado})';
-    }
-
     Widget buildCardPericia(
       String id, {
       required bool selecionada,
@@ -61,86 +52,27 @@ class EtapaPericias extends StatelessWidget {
       required VoidCallback? onTap,
       bool jaTreinadaOutraFonte = false,
       bool escolhaUnica = false,
+      bool obrigatoria = false,
+      String? badgeFixaTexto,
     }) {
-      final cs = Theme.of(context).colorScheme;
       final entry = state.resolverPericia(id);
       final calc = calcPorId[id];
       final nome = entry?.name ?? id;
       final titulo = calc == null ? nome : '$nome (${calc.totalFormatado})';
-      final atr = entry?.atributo.toUpperCase();
 
-      return Padding(
-        padding: const EdgeInsets.only(bottom: T20Space.sm),
-        child: Opacity(
-          opacity: podeSelecionar ? 1 : 0.55,
-          child: T20SurfaceCard(
-            enfase: selecionada,
-            superficieAlt: !podeSelecionar,
-            onTap: podeSelecionar ? onTap : null,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        titulo,
-                        style: textTheme.titleSmall?.copyWith(
-                          color: selecionada ? cs.primary : tokens.destaque,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: T20Space.xs),
-                    Icon(
-                      escolhaUnica
-                          ? (selecionada
-                              ? Icons.radio_button_checked
-                              : Icons.radio_button_unchecked)
-                          : (selecionada
-                              ? Icons.check_box
-                              : Icons.check_box_outline_blank),
-                      size: 20,
-                      color: selecionada ? cs.primary : tokens.textoSuave,
-                    ),
-                  ],
-                ),
-                const SizedBox(height: T20Space.xs),
-                Wrap(
-                  spacing: T20Space.xs,
-                  runSpacing: T20Space.xs,
-                  children: [
-                    if (atr != null)
-                      T20Badge(texto: atr, tom: T20BadgeTom.destaque),
-                    if (entry?.trainedOnly ?? false)
-                      const T20Badge(
-                        texto: 'Somente treinada',
-                        tom: T20BadgeTom.aviso,
-                      ),
-                    if (entry?.armorPenalty ?? false)
-                      const T20Badge(
-                        texto: 'Pen. armadura',
-                        tom: T20BadgeTom.neutro,
-                      ),
-                    if (jaTreinadaOutraFonte)
-                      const T20Badge(
-                        texto: 'Já treinada',
-                        tom: T20BadgeTom.sucesso,
-                      ),
-                  ],
-                ),
-                if (entry != null && entry.description.isNotEmpty) ...[
-                  const SizedBox(height: T20Space.xs),
-                  Text(
-                    entry.description,
-                    style: textTheme.bodySmall?.copyWith(
-                      color: tokens.textoSuave,
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ),
+      return T20PericiaDetalheCard(
+        titulo: titulo,
+        atributo: entry?.atributo.toUpperCase(),
+        trainedOnly: entry?.trainedOnly ?? false,
+        armorPenalty: entry?.armorPenalty ?? false,
+        jaTreinadaOutraFonte: jaTreinadaOutraFonte,
+        obrigatoria: obrigatoria,
+        badgeFixaTexto: badgeFixaTexto,
+        escolhaUnica: escolhaUnica,
+        descricao: entry?.description,
+        selecionada: selecionada,
+        podeSelecionar: podeSelecionar,
+        onTap: onTap,
       );
     }
 
@@ -152,18 +84,17 @@ class EtapaPericias extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Wrap(
-                spacing: T20Space.sm,
-                runSpacing: T20Space.sm,
-                children: fixas.map((id) {
-                  return T20Badge(
-                    texto: labelBadgePericia(id),
-                    tom: T20BadgeTom.sucesso,
-                  );
-                }).toList(),
-              ),
+              ...fixas.map((id) {
+                return buildCardPericia(
+                  id,
+                  selecionada: true,
+                  podeSelecionar: false,
+                  obrigatoria: true,
+                  onTap: null,
+                );
+              }),
               if (opcoesObrig.isNotEmpty) ...[
-                const SizedBox(height: T20Space.md),
+                if (fixas.isNotEmpty) const SizedBox(height: T20Space.sm),
                 Text(
                   escolhidaObrig == null
                       ? 'Escolha 1 perícia obrigatória:'
@@ -237,13 +168,15 @@ class EtapaPericias extends StatelessWidget {
           const SizedBox(height: T20Space.lg),
           T20Secao(
             titulo: '4. Concedidas por Raça, Origem e Poderes',
-            child: Wrap(
-              spacing: T20Space.sm,
-              runSpacing: T20Space.sm,
+            child: Column(
               children: extrasRacaOrigem.map((id) {
-                return T20Badge(
-                  texto: labelBadgePericia(id),
-                  tom: T20BadgeTom.destaque,
+                return buildCardPericia(
+                  id,
+                  selecionada: true,
+                  podeSelecionar: false,
+                  obrigatoria: true,
+                  badgeFixaTexto: 'Concedida',
+                  onTap: null,
                 );
               }).toList(),
             ),

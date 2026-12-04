@@ -125,8 +125,8 @@ void main() {
       expect(calc.atributo('SAB'), 2);
       expect(calc.deslocamentoMetros.total, 6);
 
-      // PV: 20 (Guerreiro nv1) + 4 (CON) = 24
-      expect(calc.pvMax.total, 24);
+      // PV: 20 (Guerreiro nv1) + 4 (CON) + 3 (Duro como Pedra) = 27
+      expect(calc.pvMax.total, 27);
       // PM: 3 (Guerreiro nv1)
       expect(calc.pmMax.total, 3);
       // Defesa: 10 + 1 (DES) + 1 (Armadura) + 1 (Escudo) + 2 (Esquiva) = 15
@@ -270,6 +270,56 @@ void main() {
       final poderManualPm = await compendium.obterPoder('ataque_extra');
       expect(poderManualPm, isNotNull);
       expect(poderManualPm!.hookTier, HookTier.manualOnly);
+    });
+
+    test('Lote 1: PM atributo-chave, passivos raciais/classe de nível 1 e Briga do Lutador', () async {
+      // Elfo Arcanista (Mago) INT 3 (+2 Elfo = 5) -> PM = 6 + 5 (INT) + 1 (Sangue Mágico) = 12
+      final elfoMago = const PersonagemFicha(
+        id: 'elfo_mago',
+        nome: 'Aelar',
+        racaId: 'elfo',
+        classes: [NivelClasseFicha(classeId: 'arcanista', nivel: 1, caminho: 'mago')],
+        atributosBase: {'FOR': 0, 'DES': 1, 'CON': 0, 'INT': 3, 'SAB': 1, 'CAR': 0},
+      );
+      final calcElfo = await calculator.calcular(elfoMago);
+      expect(calcElfo.pmMax.total, 12);
+      expect(calcElfo.pericia('percepcao')!.total, 3); // SAB 1 + 2 Sentidos Élficos
+
+      // Feiticeiro Dracônico CAR 3 -> PV = 8 + 0 CON + 3 CAR = 11; PM = 6 + 3 CAR = 9
+      final feiticeiro = const PersonagemFicha(
+        id: 'feiticeiro_drac',
+        nome: 'Ignis',
+        racaId: 'humano',
+        classes: [NivelClasseFicha(classeId: 'arcanista', nivel: 1, caminho: 'feiticeiro')],
+        linhagemFeiticeiro: 'draconica',
+        elementoDraconico: 'fogo',
+        atributosBase: {'FOR': 0, 'DES': 1, 'CON': 0, 'INT': 0, 'SAB': 0, 'CAR': 3},
+      );
+      final calcFeit = await calculator.calcular(feiticeiro);
+      expect(calcFeit.pvMax.total, 11);
+      expect(calcFeit.pmMax.total, 9);
+
+      // Nobre (Autoconfiança CAR 3 > DES 1) + Golem (Chassi +2 Def, -2 pen armadura)
+      final nobreGolem = const PersonagemFicha(
+        id: 'nobre_golem',
+        nome: 'Aurelius',
+        racaId: 'golem',
+        classes: [NivelClasseFicha(classeId: 'nobre', nivel: 1)],
+        atributosBase: {'FOR': 0, 'DES': 1, 'CON': 0, 'INT': 0, 'SAB': 0, 'CAR': 4}, // CAR 4 - 1 Golem = 3
+      );
+      final calcNobre = await calculator.calcular(nobreGolem);
+      expect(calcNobre.defesa.total, 15); // 10 + 3 CAR (Autoconfiança) + 2 Chassi
+      expect(calcNobre.penalidadeArmaduraTotal, 2);
+
+      // Lutador nível 1 recebe habilidade Briga na ficha
+      final lutador = const PersonagemFicha(
+        id: 'lutador_1',
+        nome: 'Ryu',
+        racaId: 'humano',
+        classes: [NivelClasseFicha(classeId: 'lutador', nivel: 1)],
+      );
+      final calcLutador = await calculator.calcular(lutador);
+      expect(calcLutador.poderes.any((p) => p.poder.id == 'briga'), isTrue);
     });
   });
 }

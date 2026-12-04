@@ -49,6 +49,68 @@ class MagiaEntry {
 
   int get circleNumber => int.tryParse(circle) ?? 1;
 
+  String get escolaFormatada => switch (school.toLowerCase()) {
+        'abjur' => 'Abjuração',
+        'adiv' => 'Adivinhação',
+        'conv' => 'Convocação',
+        'encan' => 'Encantamento',
+        'evoc' => 'Evocação',
+        'ilus' => 'Ilusão',
+        'necro' => 'Necromancia',
+        'trans' => 'Transmutação',
+        _ => school,
+      };
+
+  String get tipoFormatado => switch (type.toLowerCase()) {
+        'arcana' => 'Arcana',
+        'divina' => 'Divina',
+        'universal' => 'Universal',
+        _ => type,
+      };
+
+  String get execucaoFormatada => switch (execution.toLowerCase()) {
+        'reacao' => 'reação',
+        'duas_rodadas' || '2_rodadas' => '2 rodadas',
+        '10_minutos' => '10 minutos',
+        _ => execution.replaceAll('_', ' '),
+      };
+
+  String get alcanceFormatado => switch (range.toLowerCase()) {
+        'curto_6m_9q' || 'pcurto_6m_9q' => 'curto (9m)',
+        'medio_30m_20q' || 'medio_30m_20qo' => 'médio (30m)',
+        'longo_90m_60q' => 'longo (90m)',
+        'veja_texto' => 'veja texto',
+        'ilimitado_veja_texto' => 'ilimitado (veja texto)',
+        _ => range.replaceAll('_', ' '),
+      };
+
+  String get duracaoFormatada => switch (duration.toLowerCase()) {
+        'cenar' => 'cena',
+        'cena(desc)' || 'cena_descarregar' => 'cena (descarregar)',
+        'instantânear' => 'instantânea',
+        'ustentada' => 'sustentada',
+        'varia_de_acordo_com_texto' || 'veja_texto' => 'veja texto',
+        '4_dias_12_horas' => '4 dias e 12 horas',
+        '1_semana_ou_descarregar' => '1 semana ou descarregar',
+        'cena_ou_ate_chegar_ao_solo' => 'cena ou até chegar ao solo',
+        'permanente_descarregar' => 'permanente (descarregar)',
+        _ => duration.replaceAll('_', ' '),
+      };
+
+  static String formatarAprimoramento(Map<String, dynamic> enh) {
+    final rawCost = enh['cost'];
+    final desc = (enh['description'] ?? '').toString().trim();
+    final costInt = rawCost is num
+        ? rawCost.toInt()
+        : int.tryParse(rawCost?.toString().trim() ?? '');
+    if (costInt == 0) {
+      return 'Truque: $desc';
+    }
+    final custoTexto = (rawCost ?? '').toString().trim();
+    if (custoTexto.isEmpty) return desc;
+    return '+$custoTexto PM: $desc';
+  }
+
   factory MagiaEntry.fromRow(Map<String, Object?> row) {
     return MagiaEntry(
       id: row['id'] as String,

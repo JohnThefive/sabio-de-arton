@@ -27,77 +27,115 @@ class WizardScreen extends StatelessWidget {
       builder: (context, state) {
         final cubit = context.read<WizardCubit>();
 
-        return Scaffold(
-          appBar: AppBar(
-            title: const Text('Criar personagem'),
-            actions: [
-              Padding(
-                padding: const EdgeInsets.only(right: T20Space.lg),
-                child: Center(
-                  child: Text(
-                    '${state.etapaAtual + 1}/${WizardState.totalEtapas}',
-                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                          color: cs.onPrimary,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
+        return PopScope(
+          canPop: false,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop) _confirmarSaida(context);
+          },
+          child: Scaffold(
+            appBar: AppBar(
+              leading: IconButton(
+                icon: const Icon(Icons.close),
+                tooltip: 'Sair da criação de personagem',
+                onPressed: () => _confirmarSaida(context),
+              ),
+              title: const Text('Criar personagem'),
+              actions: [
+                Padding(
+                  padding: const EdgeInsets.only(right: T20Space.lg),
+                  child: Center(
+                    child: Text(
+                      '${state.etapaAtual + 1}/${WizardState.totalEtapas}',
+                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                            color: cs.onPrimary,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                    ),
                   ),
                 ),
-              ),
-            ],
-            bottom: PreferredSize(
-              preferredSize: const Size.fromHeight(44),
-              child: SizedBox(
-                height: 44,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: T20Space.lg,
-                    vertical: T20Space.xs,
+              ],
+              bottom: PreferredSize(
+                preferredSize: const Size.fromHeight(44),
+                child: SizedBox(
+                  height: 44,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: T20Space.lg,
+                      vertical: T20Space.xs,
+                    ),
+                    itemCount: WizardState.totalEtapas,
+                    separatorBuilder: (_, _) =>
+                        const SizedBox(width: T20Space.xs),
+                    itemBuilder: (context, i) {
+                      final ativa = i == state.etapaAtual;
+                      return ChoiceChip(
+                        label: Text('${i + 1}. ${WizardState.titulosEtapas[i]}'),
+                        selected: ativa,
+                        onSelected: (_) => cubit.irParaEtapa(i),
+                      );
+                    },
                   ),
-                  itemCount: WizardState.totalEtapas,
-                  separatorBuilder: (_, _) => const SizedBox(width: T20Space.xs),
-                  itemBuilder: (context, i) {
-                    final ativa = i == state.etapaAtual;
-                    return ChoiceChip(
-                      label: Text('${i + 1}. ${WizardState.titulosEtapas[i]}'),
-                      selected: ativa,
-                      onSelected: (_) => cubit.irParaEtapa(i),
-                    );
-                  },
                 ),
               ),
             ),
-          ),
-          body: SafeArea(
-            child: state.carregando
-                ? const Center(child: CircularProgressIndicator())
-                : Column(
-                    children: [
-                      _BarraAtributosWizard(state: state),
-                      if (state.erro != null)
-                        Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: T20Space.lg,
-                            vertical: T20Space.sm,
+            body: SafeArea(
+              child: state.carregando
+                  ? const Center(child: CircularProgressIndicator())
+                  : Column(
+                      children: [
+                        _BarraAtributosWizard(state: state),
+                        if (state.erro != null)
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: T20Space.lg,
+                              vertical: T20Space.sm,
+                            ),
+                            color: cs.errorContainer,
+                            child: Text(
+                              state.erro!,
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .bodySmall
+                                  ?.copyWith(color: cs.onErrorContainer),
+                            ),
                           ),
-                          color: cs.errorContainer,
-                          child: Text(
-                            state.erro!,
-                            style: Theme.of(context)
-                                .textTheme
-                                .bodySmall
-                                ?.copyWith(color: cs.onErrorContainer),
-                          ),
-                        ),
-                      Expanded(child: _buildEtapaAtual(state, cubit)),
-                      _buildBarraInferior(context, state, cubit),
-                    ],
-                  ),
+                        Expanded(child: _buildEtapaAtual(state, cubit)),
+                        _buildBarraInferior(context, state, cubit),
+                      ],
+                    ),
+            ),
           ),
         );
       },
     );
+  }
+
+  Future<void> _confirmarSaida(BuildContext context) async {
+    final sair = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        title: const Text('Sair da criação de personagem?'),
+        content: const Text(
+          'Você tem certeza que quer sair do modo de personagem? '
+          'As escolhas não salvas serão perdidas.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(false),
+            child: const Text('Continuar criando'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(true),
+            child: const Text('Sair'),
+          ),
+        ],
+      ),
+    );
+    if (sair == true && context.mounted) {
+      Navigator.of(context).pop(false);
+    }
   }
 
   Widget _buildEtapaAtual(WizardState state, WizardCubit cubit) {
@@ -120,6 +158,7 @@ class WizardScreen extends StatelessWidget {
     WizardCubit cubit,
   ) {
     final tokens = context.t20;
+    final textTheme = Theme.of(context).textTheme;
     final ultima = state.etapaAtual == WizardState.totalEtapas - 1;
 
     return Container(
@@ -143,26 +182,42 @@ class WizardScreen extends StatelessWidget {
             )
           else
             const SizedBox.shrink(),
-          const Spacer(),
-          if (ultima)
-            FilledButton.icon(
-              onPressed: state.salvando
-                  ? null
-                  : () async {
-                      final salva = await cubit.salvarPersonagem();
-                      if (salva != null && context.mounted) {
-                        Navigator.of(context).pop(true);
-                      }
-                    },
-              icon: const Icon(Icons.check, size: 18),
-              label: Text(state.salvando ? 'Salvando...' : 'Criar personagem'),
-            )
-          else
+          if (ultima) ...[
+            const SizedBox(width: T20Space.md),
+            Expanded(
+              child: FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size(0, 52),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: T20Space.lg,
+                    vertical: T20Space.md,
+                  ),
+                ),
+                onPressed: state.salvando
+                    ? null
+                    : () async {
+                        final salva = await cubit.salvarPersonagem();
+                        if (salva != null && context.mounted) {
+                          Navigator.of(context).pop(true);
+                        }
+                      },
+                icon: const Icon(Icons.verified_outlined, size: 22),
+                label: Text(
+                  state.salvando ? 'Salvando...' : 'Criar personagem',
+                  style: textTheme.titleMedium?.copyWith(
+                    color: Theme.of(context).colorScheme.onPrimary,
+                  ),
+                ),
+              ),
+            ),
+          ] else ...[
+            const Spacer(),
             FilledButton.icon(
               onPressed: cubit.avancar,
               icon: const Icon(Icons.arrow_forward, size: 18),
               label: const Text('Avançar'),
             ),
+          ],
         ],
       ),
     );

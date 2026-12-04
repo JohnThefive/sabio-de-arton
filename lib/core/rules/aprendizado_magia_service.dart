@@ -23,6 +23,7 @@ class AprendizadoMagiaService {
   static RegraMagiasIniciais? regraParaClasse({
     required String? classeId,
     String? caminhoArcanista,
+    String? linhagemFeiticeiro,
   }) {
     switch (classeId) {
       case 'arcanista':
@@ -36,6 +37,15 @@ class AprendizadoMagiaService {
           );
         }
         if (caminho == 'feiticeiro') {
+          if (linhagemFeiticeiro == 'feerica') {
+            return const RegraMagiasIniciais(
+              limiteInicial: 4,
+              tiposPermitidos: {'arcana', 'universal'},
+              atributoChave: 'CAR',
+              resumo:
+                  'Feiticeiro (Feérica) começa com 4 magias arcanas de 1º círculo (CAR).',
+            );
+          }
           return const RegraMagiasIniciais(
             limiteInicial: 3,
             tiposPermitidos: {'arcana', 'universal'},

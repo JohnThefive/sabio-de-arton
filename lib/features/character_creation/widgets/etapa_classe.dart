@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
+import '../../../core/rules/regras_atributos.dart';
 import '../../../data/compendium/models/compendium_models.dart';
 import '../../../design/components/t20_components.dart';
 import '../../../design/theme/t20_tokens.dart';
 import '../wizard_cubit.dart';
+import 'seletores_t20_modals.dart';
 
 /// Resumo temático de cada classe do Tormenta20 Edição Jogo do Ano.
 const Map<String, String> _resumosClasses = {
@@ -117,9 +119,13 @@ class EtapaClasse extends StatelessWidget {
                         ),
                         if (selected) ...[
                           const SizedBox(width: T20Space.xs),
-                          const T20Badge(
-                            texto: 'Escolhida',
-                            tom: T20BadgeTom.sucesso,
+                          T20Badge(
+                            texto: state.validarEtapa(1) != null
+                                ? 'Pendência'
+                                : 'Escolhida',
+                            tom: state.validarEtapa(1) != null
+                                ? T20BadgeTom.aviso
+                                : T20BadgeTom.sucesso,
                           ),
                         ],
                       ],
@@ -291,6 +297,10 @@ class _TelaDetalheClasse extends StatelessWidget {
                         const SizedBox(height: T20Space.lg),
                         _buildOpcoesArcanista(context, state, cubit),
                       ],
+                      if (classe.id == 'bardo' || classe.id == 'druida') ...[
+                        const SizedBox(height: T20Space.lg),
+                        _buildEscolasMagiaClasse(context, state, cubit),
+                      ],
                       if (_habilidadesVisiveis(classe).isNotEmpty) ...[
                         const SizedBox(height: T20Space.lg),
                         T20Secao(
@@ -430,10 +440,12 @@ class _TelaDetalheClasse extends StatelessWidget {
   ) {
     final isArcanistaAtivo = state.classeSelecionada?.id == 'arcanista';
     final caminho = isArcanistaAtivo
-        ? (state.rascunho.classes.firstOrNull?.caminho ?? 'bruxo')
-        : 'bruxo';
-    final linhagem = state.rascunho.linhagemFeiticeiro ?? 'draconica';
-    final elemento = state.rascunho.elementoDraconico ?? 'fogo';
+        ? state.rascunho.classes.firstOrNull?.caminho
+        : null;
+    final linhagem =
+        isArcanistaAtivo ? state.rascunho.linhagemFeiticeiro : null;
+    final elemento =
+        isArcanistaAtivo ? state.rascunho.elementoDraconico : null;
     final tokens = context.t20;
     final textTheme = Theme.of(context).textTheme;
 
@@ -458,13 +470,15 @@ class _TelaDetalheClasse extends StatelessWidget {
             'e receba sua herança básica. Não depende de itens nem de estudo, mas aprende '
             'magias mais devagar: uma nova a cada nível ímpar (3º, 5º, 7º…). '
             'Atributo-chave: Carisma.',
-      _ =>
+      'bruxo' =>
         'Você lança magias por meio de um foco (varinha, cajado, chapéu…). Para lançar, '
             'segure o foco com uma mão ou faça um teste de Misticismo '
             '(CD 20 + custo em PM; se falhar, a magia não funciona e os PM são gastos). '
             'O foco tem RD 10 e metade dos seus PV; se danificado, é restaurado quando você '
             'recupera PM. Se destruído, você fica atordoado por uma rodada e pode recuperá-lo '
             'com uma semana de trabalho e T\$ 100. Atributo-chave: Inteligência.',
+      _ =>
+        'Escolha um caminho acima (Bruxo, Mago ou Feiticeiro) — obrigatório para avançar.',
     };
 
     Future<void> garantirArcanista(String novoCaminho) async {
@@ -476,7 +490,7 @@ class _TelaDetalheClasse extends StatelessWidget {
     }
 
     return T20Secao(
-      titulo: 'Caminho do Arcanista',
+      titulo: 'Caminho do Arcanista (obrigatório)',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -488,6 +502,7 @@ class _TelaDetalheClasse extends StatelessWidget {
           ),
           const SizedBox(height: T20Space.md),
           SegmentedButton<String>(
+            emptySelectionAllowed: true,
             showSelectedIcon: false,
             style: estiloBotao,
             segments: const [
@@ -495,16 +510,24 @@ class _TelaDetalheClasse extends StatelessWidget {
               ButtonSegment(value: 'mago', label: Text('Mago')),
               ButtonSegment(value: 'feiticeiro', label: Text('Feiticeiro')),
             ],
-            selected: {caminho},
-            onSelectionChanged: (s) => garantirArcanista(s.first),
+            selected: caminho == null ? const <String>{} : {caminho},
+            onSelectionChanged: (s) {
+              if (s.isNotEmpty) garantirArcanista(s.first);
+            },
           ),
           const SizedBox(height: T20Space.sm),
-          Text(descCaminho, style: textTheme.bodySmall),
+          Text(
+            descCaminho,
+            style: textTheme.bodySmall?.copyWith(
+              color: caminho == null ? tokens.aviso : null,
+            ),
+          ),
           if (caminho == 'feiticeiro') ...[
             const SizedBox(height: T20Space.md),
             Text('Linhagem sobrenatural', style: textTheme.titleSmall),
             const SizedBox(height: T20Space.sm),
             SegmentedButton<String>(
+              emptySelectionAllowed: true,
               showSelectedIcon: false,
               style: estiloBotao,
               segments: const [
@@ -512,9 +535,10 @@ class _TelaDetalheClasse extends StatelessWidget {
                 ButtonSegment(value: 'feerica', label: Text('Feérica')),
                 ButtonSegment(value: 'rubra', label: Text('Rubra')),
               ],
-              selected: {linhagem},
-              onSelectionChanged: (s) =>
-                  cubit.definirLinhagemFeiticeiro(s.first),
+              selected: linhagem == null ? const <String>{} : {linhagem},
+              onSelectionChanged: (s) {
+                if (s.isNotEmpty) cubit.definirLinhagemFeiticeiro(s.first);
+              },
             ),
             if (linhagem == 'draconica') ...[
               const SizedBox(height: T20Space.md),
@@ -539,12 +563,364 @@ class _TelaDetalheClasse extends StatelessWidget {
                 }).toList(),
               ),
             ],
+            if (linhagem == 'rubra') ...[
+              const SizedBox(height: T20Space.md),
+              Text(
+                'Atributo que perde ponto pela Tormenta (padrão: CAR)',
+                style: textTheme.titleSmall,
+              ),
+              const SizedBox(height: T20Space.xs),
+              Wrap(
+                spacing: T20Space.xs,
+                runSpacing: T20Space.xs,
+                children: AtributosT20.siglas.map((sigla) {
+                  final atualAttr = (state.rascunho
+                              .escolhasHooks['linhagem_rubra_atributo']
+                          as String?) ??
+                      'CAR';
+                  return ChoiceChip(
+                    visualDensity: VisualDensity.compact,
+                    labelStyle: textTheme.labelMedium,
+                    label: Text(sigla),
+                    selected: atualAttr == sigla,
+                    onSelected: (_) => cubit.definirEscolhaHook(
+                      'linhagem_rubra_atributo',
+                      sigla,
+                    ),
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: T20Space.md),
+              Builder(
+                builder: (context) {
+                  final poderId = state.rascunho
+                      .escolhasHooks['linhagem_rubra_poder'] as String?;
+                  final poder =
+                      poderId == null ? null : state.resolverPoder(poderId);
+                  return T20SlotEscolhaCard(
+                    rotulo: 'Poder da Tormenta (Linhagem Rubra)',
+                    titulo: poder?.name ??
+                        'Toque para escolher 1 poder da Tormenta',
+                    badgeTexto: poder == null ? null : 'Tormenta',
+                    descricao: poder?.description,
+                    selecionado: poder != null,
+                    onTap: () async {
+                      final escolhido = await abrirSeletorPoderT20(
+                        context,
+                        state: state,
+                        poderes: state.poderesTormenta,
+                        atualId: poderId,
+                        titulo: 'Escolher poder da Tormenta',
+                        mostrarCategorias: false,
+                        bloquearPorRequisitos: false,
+                      );
+                      if (escolhido != null) {
+                        await cubit.definirEscolhaHook(
+                          'linhagem_rubra_poder',
+                          escolhido,
+                        );
+                      }
+                    },
+                  );
+                },
+              ),
+            ],
           ],
         ],
       ),
     );
   }
+
+  Widget _buildEscolasMagiaClasse(
+    BuildContext context,
+    WizardState state,
+    WizardCubit cubit,
+  ) {
+    final selecionada = state.classeSelecionada?.id == classe.id;
+    final escolhidas =
+        selecionada ? state.escolasMagiaEscolhidas : const <String>[];
+    final tokens = context.t20;
+    final textTheme = Theme.of(context).textTheme;
+
+    return T20Secao(
+      titulo: 'Escolas de magia (${escolhidas.length}/3 · obrigatório)',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '${classe.name}s escolhem 3 escolas de magia no 1º nível. '
+            'Você só poderá aprender magias das escolas escolhidas.',
+            style: textTheme.bodySmall?.copyWith(color: tokens.textoSuave),
+          ),
+          const SizedBox(height: T20Space.sm),
+          OutlinedButton.icon(
+            onPressed: () => _abrirEscolasSugeridas(context, cubit),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: tokens.sucesso,
+              side: BorderSide(color: tokens.sucesso.withValues(alpha: 0.5)),
+            ),
+            icon: Icon(Icons.thumb_up_outlined, size: 18, color: tokens.sucesso),
+            label: const Text('Escolas sugeridas'),
+          ),
+          const SizedBox(height: T20Space.md),
+          ..._escolasMagiaT20.map((escola) {
+            final sel = escolhidas.contains(escola.id);
+            final podeTocar = !selecionada || sel || escolhidas.length < 3;
+            return _buildCardEscola(
+              context,
+              escola: escola,
+              selecionada: sel,
+              podeTocar: podeTocar,
+              onTap: () async {
+                if (!selecionada) {
+                  await cubit.selecionarClasse(classe.id);
+                }
+                await cubit.alternarEscolaMagiaClasse(escola.id);
+              },
+            );
+          }),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCardEscola(
+    BuildContext context, {
+    required _EscolaMagiaInfo escola,
+    required bool selecionada,
+    required bool podeTocar,
+    required VoidCallback onTap,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    final tokens = context.t20;
+    final textTheme = Theme.of(context).textTheme;
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: T20Space.sm),
+      child: Opacity(
+        opacity: podeTocar ? 1 : 0.55,
+        child: T20SurfaceCard(
+          enfase: selecionada,
+          superficieAlt: !podeTocar,
+          onTap: podeTocar ? onTap : null,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      escola.nome,
+                      style: textTheme.titleSmall?.copyWith(
+                        color: selecionada ? cs.primary : tokens.destaque,
+                      ),
+                    ),
+                  ),
+                  T20Badge(
+                    texto: escola.sigla,
+                    tom: selecionada
+                        ? T20BadgeTom.magia
+                        : T20BadgeTom.destaque,
+                  ),
+                  const SizedBox(width: T20Space.xs),
+                  Icon(
+                    selecionada
+                        ? Icons.check_box
+                        : Icons.check_box_outline_blank,
+                    size: 20,
+                    color: selecionada ? cs.primary : tokens.textoSuave,
+                  ),
+                ],
+              ),
+              const SizedBox(height: T20Space.xs),
+              Text(
+                escola.descricao,
+                style: textTheme.bodySmall?.copyWith(color: tokens.textoSuave),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _abrirEscolasSugeridas(
+    BuildContext context,
+    WizardCubit cubit,
+  ) async {
+    final isBardo = classe.id == 'bardo';
+    final idsSugeridos = isBardo
+        ? const ['evoc', 'adiv', 'abjur', 'ilus']
+        : const ['evoc', 'adiv', 'abjur', 'trans'];
+    final sugeridas = _escolasMagiaT20
+        .where((e) => idsSugeridos.contains(e.id))
+        .toList(growable: false);
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => BlocProvider.value(
+        value: cubit,
+        child: BlocBuilder<WizardCubit, WizardState>(
+          builder: (sheetCtx, state) {
+            final tokens = sheetCtx.t20;
+            final textTheme = Theme.of(sheetCtx).textTheme;
+            final selecionada = state.classeSelecionada?.id == classe.id;
+            final escolhidas = selecionada
+                ? state.escolasMagiaEscolhidas
+                : const <String>[];
+
+            return Container(
+              decoration: BoxDecoration(
+                color: tokens.sucesso.withValues(alpha: 0.08),
+                borderRadius: const BorderRadius.vertical(
+                  top: Radius.circular(T20Radius.grande),
+                ),
+              ),
+              child: SafeArea(
+                child: Padding(
+                  padding: const EdgeInsets.all(T20Space.lg),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            Icons.thumb_up_outlined,
+                            color: tokens.sucesso,
+                            size: 20,
+                          ),
+                          const SizedBox(width: T20Space.xs),
+                          Expanded(
+                            child: Text(
+                              'Escolas sugeridas (${classe.name})',
+                              style: textTheme.titleMedium,
+                            ),
+                          ),
+                          T20Badge(
+                            texto: '${escolhidas.length}/3',
+                            tom: T20BadgeTom.sucesso,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: T20Space.xs),
+                      Text(
+                        'Sugestão para iniciantes (escolha até 3):',
+                        style: textTheme.bodySmall?.copyWith(
+                          color: tokens.textoSuave,
+                        ),
+                      ),
+                      const SizedBox(height: T20Space.md),
+                      Flexible(
+                        child: SingleChildScrollView(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: sugeridas.map((escola) {
+                              final sel = escolhidas.contains(escola.id);
+                              final podeTocar =
+                                  !selecionada || sel || escolhidas.length < 3;
+                              return _buildCardEscola(
+                                sheetCtx,
+                                escola: escola,
+                                selecionada: sel,
+                                podeTocar: podeTocar,
+                                onTap: () async {
+                                  if (!selecionada) {
+                                    await cubit.selecionarClasse(classe.id);
+                                  }
+                                  await cubit.alternarEscolaMagiaClasse(
+                                    escola.id,
+                                  );
+                                },
+                              );
+                            }).toList(),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
 }
+
+class _EscolaMagiaInfo {
+  final String id;
+  final String nome;
+  final String sigla;
+  final String descricao;
+
+  const _EscolaMagiaInfo({
+    required this.id,
+    required this.nome,
+    required this.sigla,
+    required this.descricao,
+  });
+}
+
+const List<_EscolaMagiaInfo> _escolasMagiaT20 = [
+  _EscolaMagiaInfo(
+    id: 'abjur',
+    nome: 'Abjuração',
+    sigla: 'Abjur',
+    descricao:
+        'Magias de proteção, que anulam outras magias ou expulsam criaturas invocadas de volta a seus planos de existência nativos.',
+  ),
+  _EscolaMagiaInfo(
+    id: 'adiv',
+    nome: 'Adivinhação',
+    sigla: 'Adiv',
+    descricao: 'Magias de detecção ou que vasculham passado e futuro.',
+  ),
+  _EscolaMagiaInfo(
+    id: 'conv',
+    nome: 'Convocação',
+    sigla: 'Conv',
+    descricao:
+        'Magias que transportam matéria através do Éter Entre Mundos; qualquer efeito que bloqueia viagens etéreas também impede convocações. Criaturas convocadas surgem em uma superfície desocupada e, quando destruídas, desaparecem e voltam a seus mundos nativos.',
+  ),
+  _EscolaMagiaInfo(
+    id: 'encan',
+    nome: 'Encantamento',
+    sigla: 'Encan',
+    descricao:
+        'Magias que afetam a mente. Todas as magias de encantamento são efeitos mentais.',
+  ),
+  _EscolaMagiaInfo(
+    id: 'evoc',
+    nome: 'Evocação',
+    sigla: 'Evoc',
+    descricao:
+        'Magias que manipulam ou geram energia pura: ácido (terra), eletricidade (ar), fogo (funciona sob a água criando vapor quente), frio (água), luz (energia positiva que ilumina, cura e causa dano de luz) e essência (energia mágica pura).',
+  ),
+  _EscolaMagiaInfo(
+    id: 'ilus',
+    nome: 'Ilusão',
+    sigla: 'Ilus',
+    descricao:
+        'Essas magias fazem outros perceberem algo que não existe ou ignorarem algo real. Todas as magias de ilusão são efeitos mentais.',
+  ),
+  _EscolaMagiaInfo(
+    id: 'necro',
+    nome: 'Necromancia',
+    sigla: 'Necro',
+    descricao:
+        'Magias que canalizam energia negativa, criando escuridão, drenando a força vital de criaturas vivas e criando mortos-vivos. Magias de necromancia são efeitos de trevas.',
+  ),
+  _EscolaMagiaInfo(
+    id: 'trans',
+    nome: 'Transmutação',
+    sigla: 'Trans',
+    descricao:
+        'Magias que alteram as propriedades físicas de uma criatura ou objeto.',
+  ),
+];
 
 /// `caminho_do_arcanista` já é exibido (reescrito) junto ao seletor do caminho.
 List<String> _habilidadesVisiveis(ClasseEntry classe) =>

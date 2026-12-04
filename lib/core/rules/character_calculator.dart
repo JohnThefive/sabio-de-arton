@@ -2,10 +2,28 @@ import 'dart:math';
 
 import '../../data/compendium/compendium_repository.dart';
 import '../../data/compendium/models/compendium_models.dart';
+import 'aprendizado_magia_service.dart';
 import 'effect_engine.dart';
 import 'models/calculo_models.dart';
 import 'models/personagem_ficha.dart';
 import 'regras_atributos.dart';
+
+/// Fallback para `briga` (Lutador nível 1), ausente na tabela `poderes` do compêndio.
+const PoderEntry _poderBrigaLutador = PoderEntry(
+  id: 'briga',
+  name: 'Briga',
+  type: 'habilidade_classe',
+  description:
+      'Seus ataques desarmados causam 1d6 pontos de dano e podem causar dano letal ou não letal (sem penalidades). A cada quatro níveis, seu dano desarmado aumenta (1d8 no 5º, 1d10 no 9º, 2d6 no 13º, 2d8 no 17º e 2d10 no 20º).',
+  effects: [],
+  costs: [],
+  prerequisites: [],
+  classId: 'lutador',
+  deities: [],
+  hookTier: HookTier.manualOnly,
+  hooks: [PoderHook(hook: 'manual_only', data: {'hook': 'manual_only'})],
+  livroId: 't20_eja',
+);
 
 /// Motor determinístico de cálculo da Ficha de Tormenta20 — Edição Jogo do Ano.
 ///
@@ -54,7 +72,13 @@ class CharacterCalculator {
       ..._extrairHabilidadesDeClassePorNivel(ficha, classesMap),
       ...ficha.todosPoderesEscolhidosIds,
     };
-    final poderesAtivos = await compendium.listarPoderesPorIds(todosPoderIds);
+    final poderesCarregados = await compendium.listarPoderesPorIds(todosPoderIds);
+    final poderesAtivos = <PoderEntry>[
+      ...poderesCarregados,
+      if (todosPoderIds.contains('briga') &&
+          !poderesCarregados.any((p) => p.id == 'briga'))
+        _poderBrigaLutador,
+    ];
 
     // 2. Avalia Hooks em 3 camadas
     final hookCtx = HookEvaluationContext(
@@ -88,29 +112,34 @@ class CharacterCalculator {
     final modFor = atributos['FOR']!.total;
     final modDes = atributos['DES']!.total;
     final modCon = atributos['CON']!.total;
+    final modCar = atributos['CAR']!.total;
 
     // 5. PV Máximo e PM Máximo
     final pvMax = _calcularPvMax(
       ficha: ficha,
       classesMap: classesMap,
       modCon: modCon,
+      modCar: modCar,
       hookResult: hookResult,
     );
     final pmMax = _calcularPmMax(
       ficha: ficha,
       classesMap: classesMap,
+      atributos: atributos,
       hookResult: hookResult,
     );
 
-    // 6. Penalidade de Armadura (armadura + escudo; valores já vêm negativos ou 0 no SQLite)
+    // 6. Penalidade de Armadura (armadura + escudo + Chassi de Golem)
     final penArmadura = (armadura?.armorPenalty ?? 0).abs() +
-        (escudo?.armorPenalty ?? 0).abs();
+        (escudo?.armorPenalty ?? 0).abs() +
+        (raca?.id == 'golem' ? 2 : 0);
 
     // 7. Defesa
     final destrezaLimitada = armadura?.isHeavy ?? false;
     final defesa = _calcularDefesa(
       ficha: ficha,
       modDes: modDes,
+      modCar: modCar,
       destrezaLimitada: destrezaLimitada,
       armadura: armadura,
       escudo: escudo,
@@ -120,6 +149,7 @@ class CharacterCalculator {
     // 8. Perícias
     final periciasCalculadas = _calcularPericias(
       ficha: ficha,
+      raca: raca,
       periciasCatalogo: periciasCatalogo,
       atributos: atributos,
       penArmadura: penArmadura,
@@ -142,9 +172,16 @@ class CharacterCalculator {
       parcelas: parcelasDesl,
     );
 
-    final cargaBase = modFor >= 0 ? 10 + (2 * modFor) : max(1, 10 + modFor);
+    final cargaBruta = modFor >= 0 ? 10 + (2 * modFor) : max(1, 10 + modFor);
+    final cargaBase =
+        raca?.size == 'minúsculo' ? max(1, cargaBruta ~/ 2) : cargaBruta;
     final parcelasCarga = <ParcelaCalculo>[
-      ParcelaCalculo(rotulo: 'Base (FOR)', valor: cargaBase),
+      ParcelaCalculo(
+        rotulo: raca?.size == 'minúsculo'
+            ? 'Base (FOR, Minúsculo ½)'
+            : 'Base (FOR)',
+        valor: cargaBase,
+      ),
       ...?hookResult.bonusStats['carga'],
     ];
     final cargaMaxima = ValorCalculado(
@@ -157,6 +194,13 @@ class CharacterCalculator {
       total: max(0, _somar(parcelasRd)),
       parcelas: parcelasRd,
     );
+    final rdTipada = <String, ValorCalculado>{
+      for (final entry in hookResult.bonusRdTipada.entries)
+        entry.key: ValorCalculado(
+          total: max(0, _somar(entry.value)),
+          parcelas: entry.value,
+        ),
+    };
 
     return FichaCalculada(
       atributos: atributos,
@@ -166,6 +210,7 @@ class CharacterCalculator {
       deslocamentoMetros: deslocamento,
       cargaMaxima: cargaMaxima,
       rdPadrao: rdPadrao,
+      rdTipada: rdTipada,
       penalidadeArmaduraTotal: penArmadura,
       destrezaLimitadaPorArmaduraPesada: destrezaLimitada,
       totalPoderesTormentaEscalonamento: totalTormentaEscalonamento,
@@ -245,10 +290,16 @@ class CharacterCalculator {
         parcelas.addAll(hookParcelas);
       }
 
-      if (sigla == 'CAR' && perdaCarisma > 0) {
+      final attrPerdaTormenta = (ficha.linhagemFeiticeiro == 'rubra'
+              ? AtributosT20.normalizar(
+                  ficha.escolhasHooks['linhagem_rubra_atributo'] as String?,
+                )
+              : null) ??
+          'CAR';
+      if (sigla == attrPerdaTormenta && perdaCarisma > 0) {
         parcelas.add(
           ParcelaCalculo(
-            rotulo: 'Tormenta (Perda de CAR)',
+            rotulo: 'Tormenta (Perda de $attrPerdaTormenta)',
             valor: -perdaCarisma,
           ),
         );
@@ -263,6 +314,7 @@ class CharacterCalculator {
     required PersonagemFicha ficha,
     required Map<String, ClasseEntry> classesMap,
     required int modCon,
+    required int modCar,
     required HookEvaluationResult hookResult,
   }) {
     final parcelas = <ParcelaCalculo>[];
@@ -306,6 +358,17 @@ class CharacterCalculator {
       );
     }
 
+    // Feiticeiro Dracônico: soma Carisma nos PV iniciais.
+    if (ficha.linhagemFeiticeiro == 'draconica' &&
+        modCar > 0 &&
+        ficha.classes.any(
+          (c) => c.classeId == 'arcanista' && c.caminho == 'feiticeiro',
+        )) {
+      parcelas.add(
+        ParcelaCalculo(rotulo: 'Linhagem Dracônica (CAR)', valor: modCar),
+      );
+    }
+
     for (final p in hookResult.bonusStats['pv'] ?? const <ParcelaCalculo>[]) {
       parcelas.add(p);
     }
@@ -330,6 +393,7 @@ class CharacterCalculator {
   ValorCalculado _calcularPmMax({
     required PersonagemFicha ficha,
     required Map<String, ClasseEntry> classesMap,
+    required Map<String, ValorCalculado> atributos,
     required HookEvaluationResult hookResult,
   }) {
     final parcelas = <ParcelaCalculo>[];
@@ -344,11 +408,39 @@ class CharacterCalculator {
             valor: c.nivel * entry.pmPerLevel,
           ),
         );
+        // Soma atributo-chave no total de PM (conjuradores via AprendizadoMagiaService + Paladino Abençoado).
+        final chaveAtrib = c.classeId == 'paladino'
+            ? 'CAR'
+            : AprendizadoMagiaService.regraParaClasse(
+                classeId: c.classeId,
+                caminhoArcanista: c.caminho,
+              )?.atributoChave;
+        if (chaveAtrib != null) {
+          final mod = atributos[chaveAtrib]?.total ?? 0;
+          if (mod > 0) {
+            parcelas.add(
+              ParcelaCalculo(
+                rotulo: '${entry.name} ($chaveAtrib)',
+                valor: mod,
+              ),
+            );
+          }
+        }
       }
     }
 
     for (final p in hookResult.bonusStats['pm'] ?? const <ParcelaCalculo>[]) {
       parcelas.add(p);
+    }
+    for (final p
+        in hookResult.bonusStats['pm_por_nivel'] ?? const <ParcelaCalculo>[]) {
+      parcelas.add(
+        ParcelaCalculo(
+          rotulo: '${p.rotulo} (×$nivelTotal)',
+          valor: p.valor * nivelTotal,
+          fonte: p.fonte,
+        ),
+      );
     }
     for (final p in hookResult.bonusStats['pm_cada_2_niveis'] ??
         const <ParcelaCalculo>[]) {
@@ -370,6 +462,7 @@ class CharacterCalculator {
   ValorCalculado _calcularDefesa({
     required PersonagemFicha ficha,
     required int modDes,
+    required int modCar,
     required bool destrezaLimitada,
     required ArmaduraEntry? armadura,
     required EscudoEntry? escudo,
@@ -379,10 +472,29 @@ class CharacterCalculator {
       const ParcelaCalculo(rotulo: 'Base', valor: 10),
     ];
 
+    final temAutoconfianca = ficha.classes.any((c) => c.classeId == 'nobre');
     if (!destrezaLimitada) {
-      parcelas.add(ParcelaCalculo(rotulo: 'DES', valor: modDes));
+      if (temAutoconfianca && modCar > modDes) {
+        parcelas.add(ParcelaCalculo(rotulo: 'CAR (Autoconfiança)', valor: modCar));
+      } else {
+        parcelas.add(ParcelaCalculo(rotulo: 'DES', valor: modDes));
+      }
     } else {
       parcelas.add(const ParcelaCalculo(rotulo: 'DES (Armadura Pesada)', valor: 0));
+    }
+
+    // Bucaneiro (Insolência): soma CAR na Defesa, limitado pelo nível de Bucaneiro, sem armadura pesada.
+    final nivelBucaneiro = ficha.classes
+        .where((c) => c.classeId == 'bucaneiro')
+        .fold<int>(0, (acc, c) => acc + c.nivel);
+    if (nivelBucaneiro > 0 && !destrezaLimitada && modCar > 0) {
+      parcelas.add(
+        ParcelaCalculo(
+          rotulo: 'Insolência (CAR)',
+          valor: min(modCar, nivelBucaneiro),
+          fonte: 'insolencia',
+        ),
+      );
     }
 
     if (armadura != null && armadura.defenseBonus != 0) {
@@ -424,6 +536,7 @@ class CharacterCalculator {
 
   Map<String, PericiaCalculada> _calcularPericias({
     required PersonagemFicha ficha,
+    required RacaEntry? raca,
     required List<PericiaEntry> periciasCatalogo,
     required Map<String, ValorCalculado> atributos,
     required int penArmadura,
@@ -431,6 +544,11 @@ class CharacterCalculator {
   }) {
     final metadeNivel = ficha.nivelTotal ~/ 2;
     final bonusTreino = ficha.bonusTreinamento;
+    final bonusTamanhoFurtividade = switch (raca?.size) {
+      'pequeno' => 2,
+      'minúsculo' => 5,
+      _ => 0,
+    };
 
     final treinadas = <String>{
       ...ficha.periciasTreinadasIds,
@@ -457,6 +575,15 @@ class CharacterCalculator {
 
       if (ehTreinada) {
         parcelas.add(ParcelaCalculo(rotulo: 'Treino', valor: bonusTreino));
+      }
+
+      if (pericia.id == 'furtividade' && bonusTamanhoFurtividade != 0) {
+        parcelas.add(
+          ParcelaCalculo(
+            rotulo: 'Tamanho (${raca!.size})',
+            valor: bonusTamanhoFurtividade,
+          ),
+        );
       }
 
       for (final p
@@ -494,6 +621,89 @@ class CharacterCalculator {
     }
     return resultado;
   }
+
+  static const Set<String> _armasHeredrimm = {
+    'machadinha',
+    'machado_de_batalha',
+    'machado_de_guerra',
+    'marreta',
+    'martelo_de_guerra',
+    'picareta',
+    'machado_anao',
+  };
+
+  /// Calcula bônus de ataque e dano de uma arma considerando perícia, atributo, toggles e raça.
+  AtaqueCalculado calcularAtaqueArma(
+    PersonagemFicha ficha,
+    FichaCalculada calc,
+    ArmaEntry arma, {
+    ItemInventarioFicha? item,
+  }) {
+    final distancia = arma.usaDestrezaAtaque ||
+        (arma.range != null && arma.range!.isNotEmpty && !arma.isArremessavel);
+    final periciaBaseId = distancia ? 'pontaria' : 'luta';
+    final periciaBase = calc.pericia(periciaBaseId);
+    final parcelasAtk = <ParcelaCalculo>[
+      ParcelaCalculo(
+        rotulo: periciaBase?.pericia.name ?? (distancia ? 'Pontaria' : 'Luta'),
+        valor: periciaBase?.total ?? 0,
+      ),
+    ];
+
+    final modFor = calc.atributo('FOR');
+    final parcelasDano = <ParcelaCalculo>[];
+    if ((!distancia || arma.usaForcaDano) && modFor != 0) {
+      parcelasDano.add(ParcelaCalculo(rotulo: 'FOR', valor: modFor));
+    }
+
+    if (ficha.racaId == 'anao' && _armasHeredrimm.contains(arma.id)) {
+      parcelasAtk.add(
+        const ParcelaCalculo(rotulo: 'Tradição de Heredrimm', valor: 2),
+      );
+    }
+    if (ficha.racaId == 'sereia_tritao' &&
+        const {'tridente', 'azagaia', 'lanca'}.contains(arma.id)) {
+      parcelasDano.add(
+        const ParcelaCalculo(rotulo: 'Mestre do Tridente', valor: 2),
+      );
+    }
+
+    for (final t in calc.togglesCombate.where((t) => t.ativo)) {
+      if (t.attackBonus != 0) {
+        parcelasAtk.add(ParcelaCalculo(rotulo: t.nome, valor: t.attackBonus));
+      }
+      if (t.damageBonus != 0 && (!distancia || arma.isArremessavel)) {
+        parcelasDano.add(ParcelaCalculo(rotulo: t.nome, valor: t.damageBonus));
+      }
+    }
+
+    return AtaqueCalculado(
+      armaId: arma.id,
+      nome: arma.name,
+      danoBase: arma.damage ?? '1d4',
+      bonusAtaque: ValorCalculado(
+        total: _somar(parcelasAtk),
+        parcelas: parcelasAtk,
+      ),
+      bonusDano: ValorCalculado(
+        total: _somar(parcelasDano),
+        parcelas: parcelasDano,
+      ),
+      critico: arma.critical ?? 'x2',
+      tipoDano: arma.damageType ?? '',
+      alcance: arma.range,
+      equipado: item?.equipado ?? true,
+      melhorias: item?.melhorias ?? const [],
+    );
+  }
+
+  /// CD padrão de magias em T20: 10 + ½ nível + modificador do atributo-chave.
+  int calcularCdMagia(
+    PersonagemFicha ficha,
+    FichaCalculada calc,
+    String atributoChave,
+  ) =>
+      10 + (ficha.nivelTotal ~/ 2) + calc.atributo(atributoChave);
 
   static int _somar(List<ParcelaCalculo> parcelas) =>
       parcelas.fold<int>(0, (acc, p) => acc + p.valor);

@@ -49,3 +49,5 @@ app.*.map.json
 DESIGN.md
 *.sqlite3-shm
 *.sqlite3-wal
+
+graphify-out/

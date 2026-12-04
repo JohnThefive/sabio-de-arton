@@ -2,6 +2,54 @@
 ///
 /// Armazena apenas escolhas (IDs canônicos do `tormenta20.sqlite3`) e estado
 /// mutável de mesa — nunca duplica textos ou fórmulas do livro.
+class ItemInventarioFicha {
+  final String id;
+  final int quantidade;
+  final bool equipado;
+  final List<String> melhorias;
+
+  const ItemInventarioFicha({
+    required this.id,
+    this.quantidade = 1,
+    this.equipado = true,
+    this.melhorias = const [],
+  });
+
+  ItemInventarioFicha copyWith({
+    String? id,
+    int? quantidade,
+    bool? equipado,
+    List<String>? melhorias,
+  }) {
+    return ItemInventarioFicha(
+      id: id ?? this.id,
+      quantidade: quantidade ?? this.quantidade,
+      equipado: equipado ?? this.equipado,
+      melhorias: melhorias ?? this.melhorias,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'quantidade': quantidade,
+        'equipado': equipado,
+        if (melhorias.isNotEmpty) 'melhorias': melhorias,
+      };
+
+  factory ItemInventarioFicha.fromDynamic(dynamic raw) {
+    if (raw is String) return ItemInventarioFicha(id: raw);
+    if (raw is Map) {
+      return ItemInventarioFicha(
+        id: raw['id'] as String,
+        quantidade: (raw['quantidade'] as num?)?.toInt() ?? 1,
+        equipado: raw['equipado'] as bool? ?? true,
+        melhorias: (raw['melhorias'] as List?)?.cast<String>() ?? const [],
+      );
+    }
+    throw ArgumentError('Item de inventário inválido: $raw');
+  }
+}
+
 class NivelClasseFicha {
   final String classeId;
   final int nivel;
@@ -99,11 +147,14 @@ class PersonagemFicha {
 
   final List<String> magiasConhecidasIds;
 
-  final List<String> armasIds;
+  final List<ItemInventarioFicha> armas;
   final String? armaduraId;
   final String? escudoId;
-  final List<String> itensIds;
+  final List<ItemInventarioFicha> itens;
   final int tibares;
+
+  List<String> get armasIds => armas.map((a) => a.id).toList(growable: false);
+  List<String> get itensIds => itens.map((i) => i.id).toList(growable: false);
 
   /// Toggles ativos em combate/ficha (ex.: `'ataque_poderoso': true`, `'combate_defensivo': true`).
   final Map<String, bool> poderesAtivosToggles;
@@ -156,10 +207,10 @@ class PersonagemFicha {
     this.poderesExtrasIds = const [],
     this.escolhasHooks = const {},
     this.magiasConhecidasIds = const [],
-    this.armasIds = const [],
+    this.armas = const [],
     this.armaduraId,
     this.escudoId,
-    this.itensIds = const [],
+    this.itens = const [],
     this.tibares = 0,
     this.poderesAtivosToggles = const {},
     this.condicoesAtivasIds = const [],
@@ -209,6 +260,7 @@ class PersonagemFicha {
       'memoria_postuma_poder',
       'memoria_postuma_habilidade',
       'golem_proposito_poder',
+      'linhagem_rubra_poder',
     ]) {
       final val = escolhasHooks[chave];
       if (val is String && val.isNotEmpty) {
@@ -217,6 +269,27 @@ class PersonagemFicha {
     }
     return ids;
   }
+
+  /// Magias concedidas por Raça ou Devoção antes da etapa de Magias.
+  Set<String> get magiasConcedidasIds => {
+        if (racaId == 'aggelus') 'luz',
+        if (racaId == 'sulfure') 'escuridao',
+        if (racaId == 'dahllan') 'controlar_plantas',
+        if (escolhasHooks['qareen_tatuagem_magia'] is String &&
+            (escolhasHooks['qareen_tatuagem_magia'] as String).isNotEmpty)
+          escolhasHooks['qareen_tatuagem_magia'] as String,
+        if (escolhasHooks['centelha_magica'] is String &&
+            (escolhasHooks['centelha_magica'] as String).isNotEmpty)
+          escolhasHooks['centelha_magica'] as String,
+        if (escolhasHooks['silfide_magias'] is List)
+          ...(escolhasHooks['silfide_magias'] as List)
+              .map((e) => e.toString())
+              .where((s) => s.isNotEmpty),
+        if (escolhasHooks['sereia_magias'] is List)
+          ...(escolhasHooks['sereia_magias'] as List)
+              .map((e) => e.toString())
+              .where((s) => s.isNotEmpty),
+      };
 
   PersonagemFicha copyWith({
     String? nome,
@@ -250,12 +323,12 @@ class PersonagemFicha {
     List<String>? poderesExtrasIds,
     Map<String, dynamic>? escolhasHooks,
     List<String>? magiasConhecidasIds,
-    List<String>? armasIds,
+    List<ItemInventarioFicha>? armas,
     String? armaduraId,
     bool limparArmadura = false,
     String? escudoId,
     bool limparEscudo = false,
-    List<String>? itensIds,
+    List<ItemInventarioFicha>? itens,
     int? tibares,
     Map<String, bool>? poderesAtivosToggles,
     List<String>? condicoesAtivasIds,
@@ -302,10 +375,10 @@ class PersonagemFicha {
       poderesExtrasIds: poderesExtrasIds ?? this.poderesExtrasIds,
       escolhasHooks: escolhasHooks ?? this.escolhasHooks,
       magiasConhecidasIds: magiasConhecidasIds ?? this.magiasConhecidasIds,
-      armasIds: armasIds ?? this.armasIds,
+      armas: armas ?? this.armas,
       armaduraId: limparArmadura ? null : (armaduraId ?? this.armaduraId),
       escudoId: limparEscudo ? null : (escudoId ?? this.escudoId),
-      itensIds: itensIds ?? this.itensIds,
+      itens: itens ?? this.itens,
       tibares: tibares ?? this.tibares,
       poderesAtivosToggles: poderesAtivosToggles ?? this.poderesAtivosToggles,
       condicoesAtivasIds: condicoesAtivasIds ?? this.condicoesAtivasIds,
@@ -349,10 +422,10 @@ class PersonagemFicha {
         'poderesExtrasIds': poderesExtrasIds,
         'escolhasHooks': escolhasHooks,
         'magiasConhecidasIds': magiasConhecidasIds,
-        'armasIds': armasIds,
+        'armas': armas.map((a) => a.toJson()).toList(),
         if (armaduraId != null) 'armaduraId': armaduraId,
         if (escudoId != null) 'escudoId': escudoId,
-        'itensIds': itensIds,
+        'itens': itens.map((i) => i.toJson()).toList(),
         'tibares': tibares,
         'poderesAtivosToggles': poderesAtivosToggles,
         'condicoesAtivasIds': condicoesAtivasIds,
@@ -410,10 +483,16 @@ class PersonagemFicha {
           : const {},
       magiasConhecidasIds:
           (json['magiasConhecidasIds'] as List?)?.cast<String>() ?? const [],
-      armasIds: (json['armasIds'] as List?)?.cast<String>() ?? const [],
+      armas: ((json['armas'] ?? json['armasIds']) as List?)
+              ?.map(ItemInventarioFicha.fromDynamic)
+              .toList() ??
+          const [],
       armaduraId: json['armaduraId'] as String?,
       escudoId: json['escudoId'] as String?,
-      itensIds: (json['itensIds'] as List?)?.cast<String>() ?? const [],
+      itens: ((json['itens'] ?? json['itensIds']) as List?)
+              ?.map(ItemInventarioFicha.fromDynamic)
+              .toList() ??
+          const [],
       tibares: (json['tibares'] as num?)?.toInt() ?? 0,
       poderesAtivosToggles: (json['poderesAtivosToggles'] as Map?)?.map(
             (k, v) => MapEntry(k.toString(), v == true),

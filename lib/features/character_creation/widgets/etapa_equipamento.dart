@@ -20,9 +20,7 @@ class EtapaEquipamento extends StatelessWidget {
     final textTheme = Theme.of(context).textTheme;
     final calc = state.calculada;
 
-    final armasSimples = state.armas
-        .where((a) => a.category.toLowerCase() == 'simples')
-        .toList(growable: false);
+    final armasSimples = state.armasSimplesDisponiveis;
     final armasMarciais = state.armas
         .where((a) => a.category.toLowerCase() == 'marciais')
         .toList(growable: false);
@@ -54,7 +52,9 @@ class EtapaEquipamento extends StatelessWidget {
       T20Secao(
         titulo: '${indiceSlot++}. Arma simples inicial',
         child: T20SlotEscolhaCard(
-          rotulo: 'Gratuita para todas as classes',
+          rotulo: state.rascunho.racaId == 'kliren'
+              ? 'Gratuita • Vanguardista: proficiência em armas de fogo'
+              : 'Gratuita para todas as classes',
           titulo: armaSimples?.name ?? 'Toque para escolher uma arma simples',
           badgeTexto: armaSimples == null ? null : _resumoCurtoArma(armaSimples),
           descricao: armaSimples == null ? null : _descricaoSlotArma(armaSimples),
@@ -101,7 +101,18 @@ class EtapaEquipamento extends StatelessWidget {
             },
           ),
         ),
-      if (state.proficienciaArmadurasLeves)
+      if (state.rascunho.racaId == 'golem')
+        T20Secao(
+          titulo: '${indiceSlot++}. Armadura (Chassi de Golem)',
+          child: T20SurfaceCard(
+            superficieAlt: true,
+            child: Text(
+              'Golens não vestem armaduras comuns. Seu Chassi já concede +2 na Defesa e penalidade de armadura -2.',
+              style: textTheme.bodySmall?.copyWith(color: tokens.textoSuave),
+            ),
+          ),
+        )
+      else if (state.proficienciaArmadurasLeves)
         T20Secao(
           titulo: '${indiceSlot++}. Armadura inicial',
           child: T20SlotEscolhaCard(

@@ -294,26 +294,42 @@ class _TelaDetalheOrigem extends StatelessWidget {
                         T20Secao(
                           titulo:
                               'Perícias disponíveis (até 2 benefícios no total)',
-                          child: Wrap(
-                            spacing: T20Space.sm,
-                            runSpacing: T20Space.sm,
+                          child: Column(
                             children: origem.benefitSkills.map((raw) {
                               final pid = state.periciaIdPorNome(raw) ?? raw;
                               final pericia = state.resolverPericia(pid);
-                              final labelChip = raw.contains('(')
+                              final calc = state.calculada?.pericias[pid];
+                              final nome = raw.contains('(')
                                   ? raw
                                   : (pericia?.name ?? raw);
+                              final titulo = calc == null
+                                  ? nome
+                                  : '$nome (${calc.totalFormatado})';
                               final sel = selecionada &&
                                   state.rascunho.periciasOrigemIds.contains(pid);
+                              final jaTreinadaOutraFonte = !sel &&
+                                  (state.periciasFixasClasseIds.contains(pid) ||
+                                      state.rascunho.periciaObrigatoriaEscolha ==
+                                          pid ||
+                                      state.periciasEscolhidasClasseIds
+                                          .contains(pid) ||
+                                      state.rascunho.periciasInteligenciaIds
+                                          .contains(pid));
                               final podeTocar = !selecionada ||
                                   sel ||
                                   totalBeneficios < limiteBeneficios;
 
-                              return FilterChip(
-                                label: Text(labelChip),
-                                selected: sel,
-                                onSelected: podeTocar
-                                    ? (_) async {
+                              return T20PericiaDetalheCard(
+                                titulo: titulo,
+                                atributo: pericia?.atributo.toUpperCase(),
+                                trainedOnly: pericia?.trainedOnly ?? false,
+                                armorPenalty: pericia?.armorPenalty ?? false,
+                                jaTreinadaOutraFonte: jaTreinadaOutraFonte,
+                                descricao: pericia?.description,
+                                selecionada: sel,
+                                podeSelecionar: podeTocar,
+                                onTap: podeTocar
+                                    ? () async {
                                         await garantirOrigem();
                                         await cubit
                                             .alternarBeneficioPericiaOrigem(

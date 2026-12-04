@@ -6,6 +6,7 @@ import '../../core/rules/aprendizado_magia_service.dart';
 import '../../core/rules/character_calculator.dart';
 import '../../core/rules/models/calculo_models.dart';
 import '../../core/rules/models/personagem_ficha.dart';
+import '../../core/rules/prerequisite_validator.dart';
 import '../../core/rules/regras_atributos.dart';
 import '../../core/rules/validador_divindade.dart';
 import '../../data/compendium/compendium_repository.dart';
@@ -25,7 +26,7 @@ class WizardState {
     'Perícias',
     'Equipamento',
     'Magias',
-    'Personalização',
+    'Finalização',
   ];
 
   static const int maxRolagensTibares = 3;
@@ -234,7 +235,28 @@ class WizardState {
         ...periciasExtrasRacaOrigemIds,
       };
 
-  // --- Proficiências da classe ---
+  // --- Proficiências da classe e raça ---
+
+  static const Set<String> _armasHeredrimm = {
+    'machadinha',
+    'machado_de_batalha',
+    'machado_de_guerra',
+    'marreta',
+    'martelo_de_guerra',
+    'picareta',
+    'machado_anao',
+  };
+
+  List<ArmaEntry> get armasSimplesDisponiveis => armas.where((a) {
+        if (a.category.toLowerCase() == 'simples') return true;
+        if (rascunho.racaId == 'anao' && _armasHeredrimm.contains(a.id)) {
+          return true;
+        }
+        if (rascunho.racaId == 'sereia_tritao' && a.id == 'tridente') {
+          return true;
+        }
+        return false;
+      }).toList(growable: false);
 
   bool get proficienciaArmasMarciais {
     final weapons = classeSelecionada?.proficiencies['weapons'];
@@ -242,11 +264,13 @@ class WizardState {
   }
 
   bool get proficienciaArmadurasPesadas {
+    if (rascunho.racaId == 'golem') return false;
     final armors = classeSelecionada?.proficiencies['armors'];
     return armors is List && armors.contains('pesadas');
   }
 
-  bool get proficienciaArmadurasLeves => classeSelecionada?.id != 'arcanista';
+  bool get proficienciaArmadurasLeves =>
+      rascunho.racaId != 'golem' && classeSelecionada?.id != 'arcanista';
 
   bool get proficienciaEscudos =>
       classeSelecionada?.proficiencies['shields'] == true;
@@ -263,10 +287,20 @@ class WizardState {
 
   // --- Magias ---
 
+  bool get classeExigeEscolasMagia =>
+      classeSelecionada?.id == 'bardo' || classeSelecionada?.id == 'druida';
+
+  List<String> get escolasMagiaEscolhidas =>
+      (rascunho.escolhasHooks['escolas_magia_classe'] as List?)
+          ?.map((e) => e.toString())
+          .toList(growable: false) ??
+      const [];
+
   RegraMagiasIniciais? get regraMagias =>
       AprendizadoMagiaService.regraParaClasse(
         classeId: classeSelecionada?.id,
         caminhoArcanista: rascunho.classes.firstOrNull?.caminho,
+        linhagemFeiticeiro: rascunho.linhagemFeiticeiro,
       );
 
   bool get temTeurgistaMistico =>
@@ -275,8 +309,34 @@ class WizardState {
   List<MagiaEntry> get magiasDisponiveisParaClasse {
     final regra = regraMagias;
     if (regra == null) return const [];
-    if (temTeurgistaMistico) return magiasPrimeiroCirculo;
-    return magiasPrimeiroCirculo.where(regra.aceitaMagia).toList(growable: false);
+    final escolas = escolasMagiaEscolhidas;
+
+    bool aceitaBase(MagiaEntry m) {
+      if (!regra.aceitaMagia(m)) return false;
+      if (classeExigeEscolasMagia && escolas.isNotEmpty) {
+        return escolas.contains(m.school);
+      }
+      return true;
+    }
+
+    if (!temTeurgistaMistico) {
+      return magiasPrimeiroCirculo.where(aceitaBase).toList(growable: false);
+    }
+
+    // Teurgista Místico: até 1 magia de 1º círculo da tradição oposta.
+    final opostasEscolhidas = rascunho.magiasConhecidasIds.where((id) {
+      final m = magiasPrimeiroCirculo.where((e) => e.id == id).firstOrNull;
+      return m != null && !regra.aceitaMagia(m);
+    }).length;
+
+    return magiasPrimeiroCirculo.where((m) {
+      if (aceitaBase(m)) return true;
+      if (!regra.aceitaMagia(m)) {
+        return rascunho.magiasConhecidasIds.contains(m.id) ||
+            opostasEscolhidas < 1;
+      }
+      return false;
+    }).toList(growable: false);
   }
 
   /// Quantidade de atributos variáveis (+1) que a raça permite escolher.
@@ -301,10 +361,212 @@ class WizardState {
     return const {};
   }
 
+  /// Retorna mensagem de erro se a etapa possuir escolhas obrigatórias pendentes, ou `null` se válida.
+  String? validarEtapa(int etapa) {
+    switch (etapa) {
+      case 0:
+        final r = rascunho.racaId;
+        if (r == null) return 'Escolha uma raça para avançar.';
+        if (qtdAtributosVariaveisRaca > 0 &&
+            rascunho.atributosVariaveisRaca.length < qtdAtributosVariaveisRaca) {
+          return 'Escolha $qtdAtributosVariaveisRaca atributos (+1) para ${racaSelecionada?.name ?? 'a raça'} antes de avançar.';
+        }
+        return _validarHooksRaca(r);
+      case 1:
+        final c = classeSelecionada;
+        if (c == null) return 'Escolha uma classe para avançar.';
+        if (c.id == 'arcanista') {
+          final caminho = rascunho.classes.firstOrNull?.caminho;
+          if (caminho == null || caminho.isEmpty) {
+            return 'Escolha o Caminho do Arcanista (Bruxo, Mago ou Feiticeiro) antes de avançar.';
+          }
+          if (caminho == 'feiticeiro') {
+            final lin = rascunho.linhagemFeiticeiro;
+            if (lin == null || lin.isEmpty) {
+              return 'Escolha a Linhagem Sobrenatural do Feiticeiro antes de avançar.';
+            }
+            if (lin == 'draconica' &&
+                (rascunho.elementoDraconico == null ||
+                    rascunho.elementoDraconico!.isEmpty)) {
+              return 'Escolha o elemento da Linhagem Dracônica antes de avançar.';
+            }
+            if (lin == 'rubra' && _hookVazio('linhagem_rubra_poder')) {
+              return 'Escolha 1 Poder da Tormenta para a Linhagem Rubra antes de avançar.';
+            }
+          }
+        }
+        if (classeExigeEscolasMagia && escolasMagiaEscolhidas.length < 3) {
+          return 'Escolha 3 escolas de magia para ${c.name} (${escolasMagiaEscolhidas.length}/3) antes de avançar.';
+        }
+        return null;
+      case 2:
+        if (metodoAtributos == MetodoGeracaoAtributos.compraPontos) {
+          if (pontosRestantesCompra != 0) {
+            return 'Distribua todos os 10 pontos de atributos (restam $pontosRestantesCompra) antes de avançar.';
+          }
+        } else {
+          if (valoresRolados.length < 6) {
+            return 'Role os 6 atributos (4d6) antes de avançar.';
+          }
+          if (atribuicaoRolagem.length < 6) {
+            return 'Atribua todos os 6 valores rolados aos atributos antes de avançar.';
+          }
+        }
+        return null;
+      case 3:
+        if (rascunho.racaId == 'golem') return null;
+        if (rascunho.origemId == null) {
+          return 'Escolha uma origem antes de avançar.';
+        }
+        final limite = rascunho.origemId == 'amnesico' ? 3 : 2;
+        final total = rascunho.periciasOrigemIds.length +
+            rascunho.poderesOrigemIds.length;
+        if (total < limite) {
+          return 'Escolha todos os benefícios da origem ($total/$limite) antes de avançar.';
+        }
+        return null;
+      case 4:
+        if (devocaoObrigatoria && rascunho.divindadeId == null) {
+          return '${classeSelecionada?.name ?? 'Esta classe'} exige escolher uma divindade antes de avançar.';
+        }
+        if (rascunho.divindadeId != null) {
+          if (rascunho.poderesConcedidosIds.length < limitePoderesConcedidos) {
+            return 'Escolha $limitePoderesConcedidos poder(es) concedido(s) da divindade antes de avançar.';
+          }
+          if (rascunho.poderesConcedidosIds
+                  .contains('conhecimento_enciclopedico') &&
+              (_hookVazio('conhecimento_enciclopedico_1') ||
+                  _hookVazio('conhecimento_enciclopedico_2'))) {
+            return 'Escolha as 2 perícias de Conhecimento Enciclopédico antes de avançar.';
+          }
+          if (rascunho.poderesConcedidosIds.contains('centelha_magica') &&
+              _hookVazio('centelha_magica')) {
+            return 'Escolha a magia de Centelha Mágica antes de avançar.';
+          }
+        }
+        return null;
+      case 5:
+        if (periciasEscolhaObrigatoriaOpcoes.isNotEmpty &&
+            rascunho.periciaObrigatoriaEscolha == null) {
+          return 'Escolha 1 perícia obrigatória da classe antes de avançar.';
+        }
+        if (periciasEscolhidasClasseIds.length < limitePericiasClasse) {
+          return 'Escolha todas as perícias da classe (${periciasEscolhidasClasseIds.length}/$limitePericiasClasse) antes de avançar.';
+        }
+        if (rascunho.periciasInteligenciaIds.length <
+            limitePericiasInteligencia) {
+          return 'Escolha todas as perícias extras por Inteligência (${rascunho.periciasInteligenciaIds.length}/$limitePericiasInteligencia) antes de avançar.';
+        }
+        return null;
+      case 7:
+        final regra = regraMagias;
+        if (regra != null &&
+            rascunho.magiasConhecidasIds.length < regra.limiteInicial) {
+          return 'Escolha todas as magias iniciais (${rascunho.magiasConhecidasIds.length}/${regra.limiteInicial}) antes de avançar.';
+        }
+        return null;
+      default:
+        return null;
+    }
+  }
+
+  String? get primeiroErroObrigatorio {
+    for (final e in const [0, 1, 2, 3, 4, 5, 7]) {
+      final err = validarEtapa(e);
+      if (err != null) return err;
+    }
+    final calc = calculada;
+    if (calc != null) {
+      const validator = PrerequisiteValidator();
+      for (final pid in rascunho.todosPoderesEscolhidosIds) {
+        final poder = poderesPorId[pid];
+        if (poder == null) continue;
+        final eleg = validator.validar(
+          ficha: rascunho,
+          calculada: calc,
+          poder: poder,
+          classe: classeSelecionada,
+          poderesPorId: poderesPorId,
+        );
+        if (eleg.pendencias.isNotEmpty) {
+          return 'Poder "${poder.name}" exige: ${eleg.pendencias.map((r) => r.descricao).join(', ')}.';
+        }
+      }
+    }
+    return null;
+  }
+
+  bool _hookVazio(String chave) {
+    final v = rascunho.escolhasHooks[chave];
+    return v is! String || v.isEmpty;
+  }
+
+  String? _validarHooksRaca(String racaId) {
+    final hooks = rascunho.escolhasHooks;
+    switch (racaId) {
+      case 'humano':
+        final temP1 = !_hookVazio('versatil_pericia_1');
+        final temP2OuPoder =
+            !_hookVazio('versatil_pericia_2') || !_hookVazio('versatil_poder');
+        if (!temP1 || !temP2OuPoder) {
+          return 'Complete as escolhas de Versátil (Humano) antes de avançar.';
+        }
+        return null;
+      case 'lefou':
+        final pericias = (hooks['deformidade_pericias'] as List?) ?? const [];
+        final temPoder = !_hookVazio('deformidade_poder_tormenta');
+        if (pericias.isEmpty || (pericias.length < 2 && !temPoder)) {
+          return 'Complete as escolhas de Deformidade (Lefou) antes de avançar.';
+        }
+        return null;
+      case 'osteon':
+        if (_hookVazio('memoria_postuma_pericia') &&
+            _hookVazio('memoria_postuma_poder') &&
+            _hookVazio('memoria_postuma_habilidade')) {
+          return 'Escolha o benefício de Memória Póstuma (Osteon) antes de avançar.';
+        }
+        return null;
+      case 'kliren':
+        if (_hookVazio('hibrido_pericia')) {
+          return 'Escolha a perícia extra de Híbrido (Kliren) antes de avançar.';
+        }
+        return null;
+      case 'golem':
+        if (_hookVazio('golem_fonte_elemental') ||
+            _hookVazio('golem_proposito_poder')) {
+          return 'Escolha a Fonte Elemental e o Poder Geral de Propósito de Criação (Golem) antes de avançar.';
+        }
+        return null;
+      case 'qareen':
+        if (_hookVazio('qareen_elemento') ||
+            _hookVazio('qareen_tatuagem_magia')) {
+          return 'Escolha o elemento de Resistência Elemental e a magia de Tatuagem Mística (Qareen) antes de avançar.';
+        }
+        return null;
+      case 'silfide':
+        final magias = (hooks['silfide_magias'] as List?) ?? const [];
+        if (magias.length < 2) {
+          return 'Escolha 2 magias para Magia das Fadas (Sílfide) antes de avançar.';
+        }
+        return null;
+      case 'sereia_tritao':
+        final magias = (hooks['sereia_magias'] as List?) ?? const [];
+        if (magias.length < 2) {
+          return 'Escolha 2 magias para Canção dos Mares (Sereia/Tritão) antes de avançar.';
+        }
+        return null;
+      default:
+        return null;
+    }
+  }
+
   bool get podeFinalizar =>
       rascunho.nome.trim().isNotEmpty &&
-      rascunho.racaId != null &&
-      rascunho.classes.isNotEmpty;
+      rascunho.alinhamento.trim().isNotEmpty &&
+      rascunho.idade.trim().isNotEmpty &&
+      rascunho.peso.trim().isNotEmpty &&
+      rascunho.altura.trim().isNotEmpty &&
+      primeiroErroObrigatorio == null;
 
   WizardState copyWith({
     bool? carregando,
@@ -381,7 +643,7 @@ class WizardCubit extends Cubit<WizardState> {
                 PersonagemFicha(
                   id: 'char_${DateTime.now().microsecondsSinceEpoch}',
                   nome: '',
-                  tibares: 24,
+                  tibares: 0,
                 ),
           ),
         );
@@ -452,6 +714,15 @@ class WizardCubit extends Cubit<WizardState> {
 
   void irParaEtapa(int etapa) {
     final clamped = etapa.clamp(0, WizardState.totalEtapas - 1);
+    if (clamped > state.etapaAtual) {
+      for (var e = state.etapaAtual; e < clamped; e++) {
+        final erro = state.validarEtapa(e);
+        if (erro != null) {
+          emit(state.copyWith(etapaAtual: e, erro: erro));
+          return;
+        }
+      }
+    }
     emit(state.copyWith(etapaAtual: clamped, limparErro: true));
   }
 
@@ -459,23 +730,61 @@ class WizardCubit extends Cubit<WizardState> {
   void voltar() => irParaEtapa(state.etapaAtual - 1);
 
   Future<void> _atualizarRascunho(PersonagemFicha novo) async {
-    // Sincroniza `periciasTreinadasIds` com a união de todas as fontes válidas.
+    // Sincroniza perícias (sem duplicatas entre fontes) e magias válidas em um único ponto.
     final tempState = state.copyWith(rascunho: novo);
+    final fixasEOuOrigem = <String>{
+      ...tempState.periciasFixasClasseIds,
+      if (novo.periciaObrigatoriaEscolha != null)
+        novo.periciaObrigatoriaEscolha!,
+      ...tempState.periciasExtrasRacaOrigemIds,
+    };
+
+    final atualClasse = novo.classes.firstOrNull;
+    final classeEscolhidasValidas = (atualClasse?.periciasEscolhidasIds ?? const <String>[])
+        .where((id) => !fixasEOuOrigem.contains(id))
+        .toList(growable: false);
+    final novasClasses = atualClasse == null
+        ? novo.classes
+        : [atualClasse.copyWith(periciasEscolhidasIds: classeEscolhidasValidas)];
+
     final limiteInt =
         (await _calculator.calcular(novo)).atributos['INT']?.total ?? 0;
     final intValidas = novo.periciasInteligenciaIds
+        .where((id) =>
+            !fixasEOuOrigem.contains(id) && !classeEscolhidasValidas.contains(id))
         .take(limiteInt > 0 ? limiteInt : 0)
         .toList(growable: false);
 
+    // Garante que magias da tradição oposta sejam removidas se Teurgista Místico for desmarcado.
+    var magiasValidas = novo.magiasConhecidasIds;
+    final regra = tempState.regraMagias;
+    if (regra != null && magiasValidas.isNotEmpty) {
+      final escolas = tempState.escolasMagiaEscolhidas;
+      var opostasMantidas = 0;
+      magiasValidas = magiasValidas.where((id) {
+        final m = state.magiasPrimeiroCirculo.where((e) => e.id == id).firstOrNull;
+        if (m == null) return false;
+        if (regra.aceitaMagia(m)) {
+          return !tempState.classeExigeEscolasMagia ||
+              escolas.isEmpty ||
+              escolas.contains(m.school);
+        }
+        if (tempState.temTeurgistaMistico && opostasMantidas < 1) {
+          opostasMantidas++;
+          return true;
+        }
+        return false;
+      }).toList(growable: false);
+    }
+
     final fichaAjustada = novo.copyWith(
+      classes: novasClasses,
       periciasInteligenciaIds: intValidas,
+      magiasConhecidasIds: magiasValidas,
       periciasTreinadasIds: <String>{
-        ...tempState.periciasFixasClasseIds,
-        if (novo.periciaObrigatoriaEscolha != null)
-          novo.periciaObrigatoriaEscolha!,
-        ...(novo.classes.firstOrNull?.periciasEscolhidasIds ?? const <String>[]),
+        ...fixasEOuOrigem,
+        ...classeEscolhidasValidas,
         ...intValidas,
-        ...tempState.periciasExtrasRacaOrigemIds,
       }.toList(growable: false),
     );
 
@@ -501,19 +810,40 @@ class WizardCubit extends Cubit<WizardState> {
       ..remove('golem_proposito_poder')
       ..remove('qareen_elemento')
       ..remove('qareen_tatuagem_magia')
-      ..remove('silfide_magias');
+      ..remove('silfide_magias')
+      ..remove('sereia_magias');
 
     final isGolem = racaId == 'golem';
-    await _atualizarRascunho(
-      state.rascunho.copyWith(
-        racaId: racaId,
-        atributosVariaveisRaca: const [],
-        escolhasHooks: novasEscolhas,
-        limparOrigem: isGolem,
-        periciasOrigemIds: isGolem ? const [] : null,
-        poderesOrigemIds: isGolem ? const [] : null,
-      ),
+    var novoRascunho = state.rascunho.copyWith(
+      racaId: racaId,
+      atributosVariaveisRaca: const [],
+      escolhasHooks: novasEscolhas,
+      limparOrigem: isGolem,
+      limparArmadura: isGolem,
+      periciasOrigemIds: isGolem ? const [] : null,
+      poderesOrigemIds: isGolem ? const [] : null,
     );
+
+    final div = state.divindadeSelecionada;
+    if (div != null &&
+        !ValidadorDivindade.podeSerDevoto(
+          divindade: div,
+          racaId: racaId,
+          classeId: novoRascunho.classes.firstOrNull?.classeId,
+          modoEstrito: state.modoEstritoDevocao,
+        )) {
+      novasEscolhas
+        ..remove('conhecimento_enciclopedico_1')
+        ..remove('conhecimento_enciclopedico_2')
+        ..remove('centelha_magica');
+      novoRascunho = novoRascunho.copyWith(
+        limparDivindade: true,
+        poderesConcedidosIds: const [],
+        escolhasHooks: novasEscolhas,
+      );
+    }
+
+    await _atualizarRascunho(novoRascunho);
   }
 
   Future<void> alternarAtributoVariavelRaca(String sigla) async {
@@ -546,7 +876,7 @@ class WizardCubit extends Cubit<WizardState> {
     final atual = state.rascunho.classes.firstOrNull;
     final mudouClasse = atual?.classeId != classeId;
     final caminhoEfetivo = classeId == 'arcanista'
-        ? (caminho ?? (mudouClasse ? 'bruxo' : (atual?.caminho ?? 'bruxo')))
+        ? (caminho ?? (mudouClasse ? null : atual?.caminho))
         : null;
 
     final novoNivel = NivelClasseFicha(
@@ -559,16 +889,68 @@ class WizardCubit extends Cubit<WizardState> {
 
     final classeEntry = state.classes.where((c) => c.id == classeId).firstOrNull;
     final opcoesObrig = _opcoesObrigatoriasParaClasse(classeEntry);
+    final hooks = Map<String, dynamic>.from(state.rascunho.escolhasHooks);
+    if (mudouClasse) {
+      hooks.remove('escolas_magia_classe');
+    }
+    if (caminhoEfetivo != 'feiticeiro') {
+      hooks
+        ..remove('linhagem_rubra_poder')
+        ..remove('linhagem_rubra_atributo');
+    }
+
+    // Limpa equipamentos incompatíveis com as proficiências da nova classe.
+    final weapons = classeEntry?.proficiencies['weapons'];
+    final armors = classeEntry?.proficiencies['armors'];
+    final podeMarciais = weapons is List && weapons.contains('marciais');
+    final podePesadas =
+        state.rascunho.racaId != 'golem' && armors is List && armors.contains('pesadas');
+    final podeLeves =
+        state.rascunho.racaId != 'golem' && classeId != 'arcanista';
+    final podeEscudos = classeEntry?.proficiencies['shields'] == true;
+
+    final armasValidas = podeMarciais
+        ? state.rascunho.armas
+        : state.rascunho.armas.where((item) {
+            final a = state.armas.where((e) => e.id == item.id).firstOrNull;
+            return a == null || a.category.toLowerCase() != 'marciais';
+          }).toList(growable: false);
+
+    final armaduraAtual = state.rascunho.armaduraId == null
+        ? null
+        : state.armaduras
+            .where((a) => a.id == state.rascunho.armaduraId)
+            .firstOrNull;
+    final limparArmadura = armaduraAtual != null &&
+        (!podeLeves || (armaduraAtual.isHeavy && !podePesadas));
+
+    // Revalida poderes concedidos (limite 2->1 e restrições exclusivas de Paladino/Clérigo).
+    final limitePoderesDiv = ValidadorDivindade.limitePoderesConcedidos(classeId);
+    final poderesDivValidos = state.rascunho.poderesConcedidosIds
+        .where((pid) {
+          if (!state.modoEstritoDevocao) return true;
+          if (pid == 'dom_da_imortalidade' && classeId != 'paladino') return false;
+          if (pid == 'dom_da_ressurreicao' && classeId != 'clerigo') return false;
+          return true;
+        })
+        .take(limitePoderesDiv)
+        .toList(growable: false);
 
     var novoRascunho = state.rascunho.copyWith(
       classes: [novoNivel],
+      escolhasHooks: hooks,
       limparLinhagemFeiticeiro: caminhoEfetivo != 'feiticeiro',
       limparElementoDraconico: caminhoEfetivo != 'feiticeiro',
       periciaObrigatoriaEscolha: mudouClasse
           ? (opcoesObrig.isNotEmpty ? opcoesObrig.first : null)
           : state.rascunho.periciaObrigatoriaEscolha,
       limparPericiaObrigatoriaEscolha: mudouClasse && opcoesObrig.isEmpty,
-      magiasConhecidasIds: mudouClasse ? const [] : state.rascunho.magiasConhecidasIds,
+      magiasConhecidasIds:
+          mudouClasse ? const [] : state.rascunho.magiasConhecidasIds,
+      armas: armasValidas,
+      limparArmadura: limparArmadura,
+      limparEscudo: !podeEscudos,
+      poderesConcedidosIds: poderesDivValidos,
     );
 
     // Se a divindade atual ficou inválida para a nova classe no modo estrito, limpa.
@@ -580,9 +962,14 @@ class WizardCubit extends Cubit<WizardState> {
           classeId: classeId,
           modoEstrito: state.modoEstritoDevocao,
         )) {
+      hooks
+        ..remove('conhecimento_enciclopedico_1')
+        ..remove('conhecimento_enciclopedico_2')
+        ..remove('centelha_magica');
       novoRascunho = novoRascunho.copyWith(
         limparDivindade: true,
         poderesConcedidosIds: const [],
+        escolhasHooks: hooks,
       );
     }
 
@@ -612,9 +999,11 @@ class WizardCubit extends Cubit<WizardState> {
     if (atual == null || atual.classeId != 'arcanista') return;
 
     final novoNivel = atual.copyWith(caminho: caminho);
+    final isFeiticeiro = caminho == 'feiticeiro';
     final regra = AprendizadoMagiaService.regraParaClasse(
       classeId: 'arcanista',
       caminhoArcanista: caminho,
+      linhagemFeiticeiro: isFeiticeiro ? state.rascunho.linhagemFeiticeiro : null,
     );
     final magiasTrim = regra == null
         ? const <String>[]
@@ -622,17 +1011,23 @@ class WizardCubit extends Cubit<WizardState> {
             .take(regra.limiteInicial)
             .toList(growable: false);
 
-    final isFeiticeiro = caminho == 'feiticeiro';
+    final hooks = Map<String, dynamic>.from(state.rascunho.escolhasHooks);
+    if (!isFeiticeiro) {
+      hooks
+        ..remove('linhagem_rubra_poder')
+        ..remove('linhagem_rubra_atributo');
+    }
+
     await _atualizarRascunho(
       state.rascunho.copyWith(
         classes: [novoNivel],
-        linhagemFeiticeiro: isFeiticeiro
-            ? (state.rascunho.linhagemFeiticeiro ?? 'draconica')
-            : null,
+        escolhasHooks: hooks,
+        linhagemFeiticeiro:
+            isFeiticeiro ? state.rascunho.linhagemFeiticeiro : null,
         limparLinhagemFeiticeiro: !isFeiticeiro,
         elementoDraconico: isFeiticeiro &&
-                (state.rascunho.linhagemFeiticeiro ?? 'draconica') == 'draconica'
-            ? (state.rascunho.elementoDraconico ?? 'fogo')
+                state.rascunho.linhagemFeiticeiro == 'draconica'
+            ? state.rascunho.elementoDraconico
             : null,
         limparElementoDraconico: !isFeiticeiro,
         magiasConhecidasIds: magiasTrim,
@@ -642,13 +1037,31 @@ class WizardCubit extends Cubit<WizardState> {
 
   Future<void> definirLinhagemFeiticeiro(String linhagem) async {
     final isDraconica = linhagem == 'draconica';
+    final isRubra = linhagem == 'rubra';
+    final hooks = Map<String, dynamic>.from(state.rascunho.escolhasHooks);
+    if (!isRubra) {
+      hooks
+        ..remove('linhagem_rubra_poder')
+        ..remove('linhagem_rubra_atributo');
+    }
+    final regra = AprendizadoMagiaService.regraParaClasse(
+      classeId: 'arcanista',
+      caminhoArcanista: 'feiticeiro',
+      linhagemFeiticeiro: linhagem,
+    );
+    final magiasTrim = regra == null
+        ? state.rascunho.magiasConhecidasIds
+        : state.rascunho.magiasConhecidasIds
+            .take(regra.limiteInicial)
+            .toList(growable: false);
+
     await _atualizarRascunho(
       state.rascunho.copyWith(
         linhagemFeiticeiro: linhagem,
-        elementoDraconico: isDraconica
-            ? (state.rascunho.elementoDraconico ?? 'fogo')
-            : null,
+        escolhasHooks: hooks,
+        elementoDraconico: isDraconica ? state.rascunho.elementoDraconico : null,
         limparElementoDraconico: !isDraconica,
+        magiasConhecidasIds: magiasTrim,
       ),
     );
   }
@@ -656,6 +1069,32 @@ class WizardCubit extends Cubit<WizardState> {
   Future<void> definirElementoDraconico(String elemento) async {
     await _atualizarRascunho(
       state.rascunho.copyWith(elementoDraconico: elemento),
+    );
+  }
+
+  Future<void> alternarEscolaMagiaClasse(String escola) async {
+    if (!state.classeExigeEscolasMagia) return;
+    final lista = List<String>.from(state.escolasMagiaEscolhidas);
+    if (lista.contains(escola)) {
+      lista.remove(escola);
+    } else if (lista.length < 3) {
+      lista.add(escola);
+    }
+    final hooks = Map<String, dynamic>.from(state.rascunho.escolhasHooks)
+      ..['escolas_magia_classe'] = lista;
+    final magiasValidas = state.temTeurgistaMistico || lista.isEmpty
+        ? state.rascunho.magiasConhecidasIds
+        : state.rascunho.magiasConhecidasIds.where((id) {
+            final m = state.magiasPrimeiroCirculo
+                .where((e) => e.id == id)
+                .firstOrNull;
+            return m != null && lista.contains(m.school);
+          }).toList(growable: false);
+    await _atualizarRascunho(
+      state.rascunho.copyWith(
+        escolhasHooks: hooks,
+        magiasConhecidasIds: magiasValidas,
+      ),
     );
   }
 
@@ -743,17 +1182,40 @@ class WizardCubit extends Cubit<WizardState> {
     final isAmnesico = state.rascunho.origemId == 'amnesico';
     final totalAtual = pericias.length + state.rascunho.poderesOrigemIds.length;
     final limite = isAmnesico ? 3 : 2;
+    var adicionou = false;
     if (pericias.contains(periciaId)) {
       pericias.remove(periciaId);
     } else if (totalAtual < limite) {
       pericias.add(periciaId);
+      adicionou = true;
     }
+    final atualClasse = state.rascunho.classes.firstOrNull;
     await _atualizarRascunho(
-      state.rascunho.copyWith(periciasOrigemIds: pericias),
+      state.rascunho.copyWith(
+        periciasOrigemIds: pericias,
+        classes: adicionou && atualClasse != null
+            ? [
+                atualClasse.copyWith(
+                  periciasEscolhidasIds: atualClasse.periciasEscolhidasIds
+                      .where((id) => id != periciaId)
+                      .toList(growable: false),
+                ),
+              ]
+            : null,
+        periciasInteligenciaIds: adicionou
+            ? state.rascunho.periciasInteligenciaIds
+                .where((id) => id != periciaId)
+                .toList(growable: false)
+            : null,
+      ),
     );
   }
 
   Future<void> alternarBeneficioPoderOrigem(String poderId) async {
+    if (state.rascunho.origemId == 'amnesico' &&
+        poderId == 'lembrancas_graduais') {
+      return;
+    }
     final poderes = List<String>.from(state.rascunho.poderesOrigemIds);
     final isAmnesico = state.rascunho.origemId == 'amnesico';
     final totalAtual = state.rascunho.periciasOrigemIds.length + poderes.length;
@@ -788,8 +1250,21 @@ class WizardCubit extends Cubit<WizardState> {
 
   // --- Etapa 4: Divindade (Opcional) ---
 
-  void alternarModoEstritoDevocao(bool estrito) {
+  Future<void> alternarModoEstritoDevocao(bool estrito) async {
     emit(state.copyWith(modoEstritoDevocao: estrito, limparErro: true));
+    if (!estrito) return;
+    final div = state.divindadeSelecionada;
+    if (div == null) return;
+    final bloqueio = ValidadorDivindade.motivoBloqueio(
+      divindade: div,
+      racaId: state.rascunho.racaId,
+      classeId: state.classeSelecionada?.id,
+      modoEstrito: true,
+    );
+    if (bloqueio != null) {
+      await selecionarDivindade(null);
+      emit(state.copyWith(erro: bloqueio));
+    }
   }
 
   Future<void> selecionarDivindade(String? divindadeId) async {
@@ -922,28 +1397,30 @@ class WizardCubit extends Cubit<WizardState> {
   // --- Etapa 6: Equipamento ---
 
   Future<void> alternarArma(String armaId) async {
-    final lista = List<String>.from(state.rascunho.armasIds);
-    if (lista.contains(armaId)) {
-      lista.remove(armaId);
+    final lista = List<ItemInventarioFicha>.from(state.rascunho.armas);
+    if (lista.any((a) => a.id == armaId)) {
+      lista.removeWhere((a) => a.id == armaId);
     } else {
-      lista.add(armaId);
+      lista.add(ItemInventarioFicha(id: armaId));
     }
-    await _atualizarRascunho(state.rascunho.copyWith(armasIds: lista));
+    await _atualizarRascunho(state.rascunho.copyWith(armas: lista));
   }
 
   /// Seleciona uma arma única para um slot por categoria ('simples' ou 'marciais').
   Future<void> selecionarArmaPorCategoria(String categoria, String? armaId) async {
-    final idsDaCategoria = state.armas
-        .where((a) => a.category.toLowerCase() == categoria.toLowerCase())
-        .map((a) => a.id)
-        .toSet();
-    final lista = state.rascunho.armasIds
-        .where((id) => !idsDaCategoria.contains(id))
+    final idsDaCategoria = categoria.toLowerCase() == 'simples'
+        ? state.armasSimplesDisponiveis.map((a) => a.id).toSet()
+        : state.armas
+            .where((a) => a.category.toLowerCase() == categoria.toLowerCase())
+            .map((a) => a.id)
+            .toSet();
+    final lista = state.rascunho.armas
+        .where((a) => !idsDaCategoria.contains(a.id))
         .toList();
     if (armaId != null) {
-      lista.add(armaId);
+      lista.add(ItemInventarioFicha(id: armaId));
     }
-    await _atualizarRascunho(state.rascunho.copyWith(armasIds: lista));
+    await _atualizarRascunho(state.rascunho.copyWith(armas: lista));
   }
 
   Future<void> selecionarArmadura(String? armaduraId) async {
@@ -989,7 +1466,8 @@ class WizardCubit extends Cubit<WizardState> {
     final lista = List<String>.from(state.rascunho.magiasConhecidasIds);
     if (lista.contains(magiaId)) {
       lista.remove(magiaId);
-    } else if (lista.length < regra.limiteInicial) {
+    } else if (!state.rascunho.magiasConcedidasIds.contains(magiaId) &&
+        lista.length < regra.limiteInicial) {
       lista.add(magiaId);
     }
     await _atualizarRascunho(
@@ -997,25 +1475,42 @@ class WizardCubit extends Cubit<WizardState> {
     );
   }
 
-  // --- Etapa 8: Personalização & Salvar ---
+  // --- Etapa 8: Finalização & Salvar ---
 
-  void definirNome(String nome) =>
-      emit(state.copyWith(rascunho: state.rascunho.copyWith(nome: nome)));
+  void definirNome(String nome) => emit(
+        state.copyWith(
+          rascunho: state.rascunho.copyWith(nome: nome),
+          limparErro: true,
+        ),
+      );
 
-  void definirIdade(String idade) =>
-      emit(state.copyWith(rascunho: state.rascunho.copyWith(idade: idade)));
+  void definirIdade(String idade) => emit(
+        state.copyWith(
+          rascunho: state.rascunho.copyWith(idade: idade),
+          limparErro: true,
+        ),
+      );
 
   void definirAlinhamento(String alinhamento) => emit(
         state.copyWith(
           rascunho: state.rascunho.copyWith(alinhamento: alinhamento),
+          limparErro: true,
         ),
       );
 
-  void definirPeso(String peso) =>
-      emit(state.copyWith(rascunho: state.rascunho.copyWith(peso: peso)));
+  void definirPeso(String peso) => emit(
+        state.copyWith(
+          rascunho: state.rascunho.copyWith(peso: peso),
+          limparErro: true,
+        ),
+      );
 
-  void definirAltura(String altura) =>
-      emit(state.copyWith(rascunho: state.rascunho.copyWith(altura: altura)));
+  void definirAltura(String altura) => emit(
+        state.copyWith(
+          rascunho: state.rascunho.copyWith(altura: altura),
+          limparErro: true,
+        ),
+      );
 
   void definirDescricaoAparencia(String texto) => emit(
         state.copyWith(
@@ -1050,9 +1545,17 @@ class WizardCubit extends Cubit<WizardState> {
 
   Future<PersonagemFicha?> salvarPersonagem() async {
     if (!state.podeFinalizar) {
+      final faltando = <String>[
+        if (state.rascunho.nome.trim().isEmpty) 'Nome',
+        if (state.rascunho.idade.trim().isEmpty) 'Idade',
+        if (state.rascunho.alinhamento.trim().isEmpty) 'Alinhamento',
+        if (state.rascunho.peso.trim().isEmpty) 'Peso',
+        if (state.rascunho.altura.trim().isEmpty) 'Altura',
+      ];
       emit(
         state.copyWith(
-          erro: 'Informe o nome e escolha ao menos Raça e Classe antes de salvar.',
+          erro: state.primeiroErroObrigatorio ??
+              'Preencha antes de finalizar: ${faltando.join(', ')}.',
         ),
       );
       return null;
@@ -1061,8 +1564,19 @@ class WizardCubit extends Cubit<WizardState> {
     emit(state.copyWith(salvando: true, limparErro: true));
     try {
       final calc = await _calculator.calcular(state.rascunho);
+      final itensIniciais = state.rascunho.itens.isNotEmpty
+          ? state.rascunho.itens
+          : <ItemInventarioFicha>[
+              const ItemInventarioFicha(id: 'mochila', equipado: true),
+              const ItemInventarioFicha(id: 'saco_de_dormir', equipado: false),
+              const ItemInventarioFicha(id: 'traje_de_viajante', equipado: true),
+              for (final raw in state.origemSelecionada?.items ?? const [])
+                if (raw is Map && raw['id'] is String && (raw['id'] as String).isNotEmpty)
+                  ItemInventarioFicha(id: raw['id'] as String, equipado: false),
+            ];
       final finalFicha = state.rascunho.copyWith(
         nome: state.rascunho.nome.trim(),
+        itens: itensIniciais,
         pvAtual: calc.pvMax.total,
         pmAtual: calc.pmMax.total,
       );

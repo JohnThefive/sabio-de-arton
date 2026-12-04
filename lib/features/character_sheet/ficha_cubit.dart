@@ -2,6 +2,7 @@ import 'dart:math';
 
 import 'package:flutter_bloc/flutter_bloc.dart';
 
+import '../../core/rules/aprendizado_magia_service.dart';
 import '../../core/rules/character_calculator.dart';
 import '../../core/rules/models/calculo_models.dart';
 import '../../core/rules/models/personagem_ficha.dart';
@@ -21,7 +22,10 @@ class FichaState {
   final List<ArmaEntry> armasEquipadas;
   final ArmaduraEntry? armaduraEquipada;
   final EscudoEntry? escudoEquipado;
+  final Map<String, ItemEntry> itensCatalogo;
   final List<CondicaoEntry> todasCondicoes;
+  final List<AtaqueCalculado> ataques;
+  final Map<String, int> cdMagias;
   final String? mensagemFeedback;
 
   const FichaState({
@@ -36,12 +40,30 @@ class FichaState {
     this.armasEquipadas = const [],
     this.armaduraEquipada,
     this.escudoEquipado,
+    this.itensCatalogo = const {},
     this.todasCondicoes = const [],
+    this.ataques = const [],
+    this.cdMagias = const {},
     this.mensagemFeedback,
   });
 
   int get pvAtual => ficha.pvAtual ?? calculada?.pvMax.total ?? 0;
   int get pmAtual => ficha.pmAtual ?? calculada?.pmMax.total ?? 0;
+
+  double get cargaAtual {
+    var total = 0.0;
+    for (final a in armasEquipadas) {
+      total += a.weight ?? 1.0;
+    }
+    if (armaduraEquipada != null) total += armaduraEquipada!.weight ?? 2.0;
+    if (escudoEquipado != null) total += escudoEquipado!.weight ?? 1.0;
+    for (final item in ficha.itens) {
+      final entry = itensCatalogo[item.id];
+      final pesoUnit = entry?.weight ?? 0.5;
+      total += pesoUnit * item.quantidade;
+    }
+    return total;
+  }
 
   FichaState copyWith({
     bool? carregando,
@@ -55,7 +77,10 @@ class FichaState {
     List<ArmaEntry>? armasEquipadas,
     ArmaduraEntry? armaduraEquipada,
     EscudoEntry? escudoEquipado,
+    Map<String, ItemEntry>? itensCatalogo,
     List<CondicaoEntry>? todasCondicoes,
+    List<AtaqueCalculado>? ataques,
+    Map<String, int>? cdMagias,
     String? mensagemFeedback,
     bool limparFeedback = false,
   }) {
@@ -71,7 +96,10 @@ class FichaState {
       armasEquipadas: armasEquipadas ?? this.armasEquipadas,
       armaduraEquipada: armaduraEquipada ?? this.armaduraEquipada,
       escudoEquipado: escudoEquipado ?? this.escudoEquipado,
+      itensCatalogo: itensCatalogo ?? this.itensCatalogo,
       todasCondicoes: todasCondicoes ?? this.todasCondicoes,
+      ataques: ataques ?? this.ataques,
+      cdMagias: cdMagias ?? this.cdMagias,
       mensagemFeedback:
           limparFeedback ? null : (mensagemFeedback ?? this.mensagemFeedback),
     );
@@ -114,7 +142,10 @@ class FichaCubit extends Cubit<FichaState> {
     }
 
     final todasMagias = await _compendium.listarMagias();
-    final magiasSet = ficha.magiasConhecidasIds.toSet();
+    final magiasSet = <String>{
+      ...ficha.magiasConhecidasIds,
+      ...ficha.magiasConcedidasIds,
+    };
     final magias = todasMagias.where((m) => magiasSet.contains(m.id)).toList();
 
     final todasArmas = await _compendium.listarArmas();
@@ -131,6 +162,8 @@ class FichaCubit extends Cubit<FichaState> {
             .where((e) => e.id == ficha.escudoId)
             .firstOrNull
         : null;
+    final todosItens = await _compendium.listarItens();
+    final itensCatalogo = {for (final i in todosItens) i.id: i};
     final condicoes = await _compendium.listarCondicoes();
 
     emit(
@@ -145,9 +178,51 @@ class FichaCubit extends Cubit<FichaState> {
         armasEquipadas: armas,
         armaduraEquipada: armadura,
         escudoEquipado: escudo,
+        itensCatalogo: itensCatalogo,
         todasCondicoes: condicoes,
+        ataques: _montarAtaques(ficha, calc, armas),
+        cdMagias: _montarCdMagias(ficha, calc),
       ),
     );
+  }
+
+  List<AtaqueCalculado> _montarAtaques(
+    PersonagemFicha ficha,
+    FichaCalculada calc,
+    List<ArmaEntry> armasEntries,
+  ) {
+    final porId = {for (final a in armasEntries) a.id: a};
+    final out = <AtaqueCalculado>[];
+    for (final item in ficha.armas) {
+      final entry = porId[item.id];
+      if (entry != null) {
+        out.add(_calculator.calcularAtaqueArma(ficha, calc, entry, item: item));
+      }
+    }
+    return out;
+  }
+
+  Map<String, int> _montarCdMagias(
+    PersonagemFicha ficha,
+    FichaCalculada calc,
+  ) {
+    final out = <String, int>{};
+    for (final c in ficha.classes) {
+      final regra = AprendizadoMagiaService.regraParaClasse(
+        classeId: c.classeId,
+        caminhoArcanista: c.caminho,
+        linhagemFeiticeiro: ficha.linhagemFeiticeiro,
+      );
+      if (regra != null) {
+        out[regra.atributoChave] =
+            _calculator.calcularCdMagia(ficha, calc, regra.atributoChave);
+      }
+    }
+    if (ficha.magiasConcedidasIds.isNotEmpty && !out.containsKey('CAR')) {
+      out['CAR (Raça/Devoção)'] =
+          _calculator.calcularCdMagia(ficha, calc, 'CAR');
+    }
+    return out;
   }
 
   Future<void> _persistirERecalcular(
@@ -160,6 +235,8 @@ class FichaCubit extends Cubit<FichaState> {
       state.copyWith(
         ficha: novaFicha,
         calculada: calc,
+        ataques: _montarAtaques(novaFicha, calc, state.armasEquipadas),
+        cdMagias: _montarCdMagias(novaFicha, calc),
         mensagemFeedback: feedback,
         limparFeedback: feedback == null,
       ),
@@ -225,5 +302,71 @@ class FichaCubit extends Cubit<FichaState> {
     await _persistirERecalcular(
       state.ficha.copyWith(bonusManualDefesa: novoValor),
     );
+  }
+
+  Future<void> ajustarBonusManuais({int? defesa, int? pv, int? pm}) async {
+    await _persistirERecalcular(
+      state.ficha.copyWith(
+        bonusManualDefesa: defesa,
+        bonusManualPv: pv,
+        bonusManualPm: pm,
+      ),
+    );
+  }
+
+  Future<void> ajustarBonusManualPericia(String periciaId, int valor) async {
+    final mapa = Map<String, int>.from(state.ficha.bonusManualPericias);
+    if (valor == 0) {
+      mapa.remove(periciaId);
+    } else {
+      mapa[periciaId] = valor;
+    }
+    await _persistirERecalcular(
+      state.ficha.copyWith(bonusManualPericias: mapa),
+    );
+  }
+
+  Future<void> definirTibares(int valor) async {
+    await _persistirERecalcular(
+      state.ficha.copyWith(tibares: valor < 0 ? 0 : valor),
+    );
+  }
+
+  Future<void> definirExperiencia(int xp) async {
+    await _persistirERecalcular(
+      state.ficha.copyWith(experienciaAtual: xp < 0 ? 0 : xp),
+    );
+  }
+
+  Future<void> definirAnotacoes(String texto) async {
+    await _persistirERecalcular(
+      state.ficha.copyWith(anotacoes: texto),
+    );
+  }
+
+  Future<void> alternarEquipadoArma(int index) async {
+    if (index < 0 || index >= state.ficha.armas.length) return;
+    final lista = List<ItemInventarioFicha>.from(state.ficha.armas);
+    lista[index] = lista[index].copyWith(equipado: !lista[index].equipado);
+    await _persistirERecalcular(state.ficha.copyWith(armas: lista));
+  }
+
+  Future<void> alternarEquipadoItem(int index) async {
+    if (index < 0 || index >= state.ficha.itens.length) return;
+    final lista = List<ItemInventarioFicha>.from(state.ficha.itens);
+    lista[index] = lista[index].copyWith(equipado: !lista[index].equipado);
+    await _persistirERecalcular(state.ficha.copyWith(itens: lista));
+  }
+
+  Future<void> ajustarQuantidadeItem(int index, int delta) async {
+    if (index < 0 || index >= state.ficha.itens.length) return;
+    final lista = List<ItemInventarioFicha>.from(state.ficha.itens);
+    final novaQtd = lista[index].quantidade + delta;
+    if (novaQtd <= 0) {
+      lista.removeAt(index);
+    } else {
+      lista[index] = lista[index].copyWith(quantidade: novaQtd);
+    }
+    await _persistirERecalcular(state.ficha.copyWith(itens: lista));
   }
 }

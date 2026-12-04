@@ -34,6 +34,7 @@ class HookEvaluationResult {
   final Map<String, List<ParcelaCalculo>> bonusAtributos;
   final Map<String, List<ParcelaCalculo>> bonusStats;
   final Map<String, List<ParcelaCalculo>> bonusPericias;
+  final Map<String, List<ParcelaCalculo>> bonusRdTipada;
   final Set<String> periciasTreinadasPorHook;
   final List<PendingChoice> escolhasPendentes;
   final List<CombatToggleAction> togglesCombate;
@@ -50,6 +51,7 @@ class HookEvaluationResult {
     required this.bonusAtributos,
     required this.bonusStats,
     required this.bonusPericias,
+    required this.bonusRdTipada,
     required this.periciasTreinadasPorHook,
     required this.escolhasPendentes,
     required this.togglesCombate,
@@ -63,6 +65,7 @@ class _HookAccumulator {
   final Map<String, List<ParcelaCalculo>> bonusAtributos = {};
   final Map<String, List<ParcelaCalculo>> bonusStats = {};
   final Map<String, List<ParcelaCalculo>> bonusPericias = {};
+  final Map<String, List<ParcelaCalculo>> bonusRdTipada = {};
   final Set<String> periciasTreinadasPorHook = {};
   final List<PendingChoice> escolhasPendentes = [];
   final List<CombatToggleAction> togglesCombate = [];
@@ -80,6 +83,10 @@ class _HookAccumulator {
 
   void addPericia(String skillId, ParcelaCalculo parcela) {
     (bonusPericias[skillId] ??= []).add(parcela);
+  }
+
+  void addRdTipada(String tipo, ParcelaCalculo parcela) {
+    (bonusRdTipada[tipo] ??= []).add(parcela);
   }
 }
 
@@ -176,6 +183,8 @@ class EffectEngine {
         }
       }
 
+      _aplicarPassivosNativosNivel1(ctx, poder, acc);
+
       acc.poderesAvaliados.add(
         PoderAvaliado(
           poder: poder,
@@ -190,6 +199,7 @@ class EffectEngine {
       bonusAtributos: acc.bonusAtributos,
       bonusStats: acc.bonusStats,
       bonusPericias: acc.bonusPericias,
+      bonusRdTipada: acc.bonusRdTipada,
       periciasTreinadasPorHook: acc.periciasTreinadasPorHook,
       escolhasPendentes: acc.escolhasPendentes,
       togglesCombate: acc.togglesCombate,
@@ -198,6 +208,129 @@ class EffectEngine {
           acc.bonusContagemTormentaSemPerdaCarisma,
       poderesTormentaIsentosPerdaCarisma: acc.poderesTormentaIsentosPerdaCarisma,
     );
+  }
+
+  /// Aplica bônus passivos de nível 1 (raças e classes) que estão como `manual_only` no compêndio.
+  static void _aplicarPassivosNativosNivel1(
+    HookEvaluationContext ctx,
+    PoderEntry poder,
+    _HookAccumulator acc,
+  ) {
+    switch (poder.id) {
+      case 'duro_como_pedra':
+        acc.addStat(
+          'pv',
+          ParcelaCalculo(rotulo: poder.name, valor: 2, fonte: poder.id),
+        );
+        acc.addStat(
+          'pv_por_nivel',
+          ParcelaCalculo(rotulo: poder.name, valor: 1, fonte: poder.id),
+        );
+      case 'ossos_frageis':
+        acc.addStat(
+          'pv_por_nivel',
+          ParcelaCalculo(rotulo: poder.name, valor: -1, fonte: poder.id),
+        );
+      case 'sangue_magico':
+        acc.addStat(
+          'pm_por_nivel',
+          ParcelaCalculo(rotulo: poder.name, valor: 1, fonte: poder.id),
+        );
+      case 'sentidos_elficos':
+        for (final s in const ['misticismo', 'percepcao']) {
+          acc.addPericia(
+            s,
+            ParcelaCalculo(rotulo: poder.name, valor: 2, fonte: poder.id),
+          );
+        }
+      case 'luz_sagrada':
+        for (final s in const ['diplomacia', 'intuicao']) {
+          acc.addPericia(
+            s,
+            ParcelaCalculo(rotulo: poder.name, valor: 2, fonte: poder.id),
+          );
+        }
+      case 'sombras_profanas':
+        for (final s in const ['enganacao', 'furtividade']) {
+          acc.addPericia(
+            s,
+            ParcelaCalculo(rotulo: poder.name, valor: 2, fonte: poder.id),
+          );
+        }
+      case 'couro_rigido':
+      case 'reptiliano':
+        acc.addStat(
+          'defesa',
+          ParcelaCalculo(rotulo: poder.name, valor: 1, fonte: poder.id),
+        );
+      case 'chassi':
+        acc.addStat(
+          'defesa',
+          ParcelaCalculo(rotulo: poder.name, valor: 2, fonte: poder.id),
+        );
+      case 'rato_das_ruas':
+        acc.addPericia(
+          'fortitude',
+          ParcelaCalculo(rotulo: poder.name, valor: 2, fonte: poder.id),
+        );
+      case 'pequeno_e_rechonchudo':
+        acc.addPericia(
+          'enganacao',
+          ParcelaCalculo(rotulo: poder.name, valor: 2, fonte: poder.id),
+        );
+      case 'hibrido':
+        final p = ctx.ficha.escolhasHooks['hibrido_pericia'];
+        if (p is String && p.isNotEmpty) {
+          acc.periciasTreinadasPorHook.add(p);
+        }
+      case 'rastreador':
+        acc.addPericia(
+          'sobrevivencia',
+          ParcelaCalculo(rotulo: poder.name, valor: 2, fonte: poder.id),
+        );
+      case 'caminho_do_arcanista':
+        if (ctx.ficha.linhagemFeiticeiro == 'feerica') {
+          acc.periciasTreinadasPorHook.add('enganacao');
+        }
+        final elemDrac = ctx.ficha.elementoDraconico;
+        if (ctx.ficha.linhagemFeiticeiro == 'draconica' &&
+            elemDrac != null &&
+            elemDrac.isNotEmpty) {
+          acc.addRdTipada(
+            elemDrac,
+            ParcelaCalculo(
+              rotulo: 'Linhagem Dracônica',
+              valor: 5,
+              fonte: poder.id,
+            ),
+          );
+        }
+      case 'resistencia_elemental':
+        final elemQareen = ctx.ficha.escolhasHooks['qareen_elemento'];
+        if (elemQareen is String && elemQareen.isNotEmpty) {
+          acc.addRdTipada(
+            elemQareen,
+            ParcelaCalculo(rotulo: poder.name, valor: 10, fonte: poder.id),
+          );
+        }
+      case 'armadura_ossea':
+        for (final tipo in const ['corte', 'frio', 'perfuracao']) {
+          acc.addRdTipada(
+            tipo,
+            ParcelaCalculo(rotulo: poder.name, valor: 5, fonte: poder.id),
+          );
+        }
+      case 'conhecimento_enciclopedico':
+        for (final chave in const [
+          'conhecimento_enciclopedico_1',
+          'conhecimento_enciclopedico_2',
+        ]) {
+          final pericia = ctx.ficha.escolhasHooks[chave];
+          if (pericia is String && pericia.isNotEmpty) {
+            acc.periciasTreinadasPorHook.add(pericia);
+          }
+        }
+    }
   }
 
   static bool _condicaoAtendida(HookEvaluationContext ctx, String? condicao) {

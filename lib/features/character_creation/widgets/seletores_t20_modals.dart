@@ -84,6 +84,130 @@ class T20SlotEscolhaCard extends StatelessWidget {
   }
 }
 
+/// Card detalhado de perícia reutilizado em Perícias (obrigatórias/escolhas) e Origem.
+class T20PericiaDetalheCard extends StatelessWidget {
+  const T20PericiaDetalheCard({
+    super.key,
+    required this.titulo,
+    required this.selecionada,
+    required this.podeSelecionar,
+    this.atributo,
+    this.trainedOnly = false,
+    this.armorPenalty = false,
+    this.jaTreinadaOutraFonte = false,
+    this.obrigatoria = false,
+    this.badgeFixaTexto,
+    this.escolhaUnica = false,
+    this.descricao,
+    this.onTap,
+  });
+
+  final String titulo;
+  final bool selecionada;
+  final bool podeSelecionar;
+  final String? atributo;
+  final bool trainedOnly;
+  final bool armorPenalty;
+  final bool jaTreinadaOutraFonte;
+  final bool obrigatoria;
+  final String? badgeFixaTexto;
+  final bool escolhaUnica;
+  final String? descricao;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final tokens = context.t20;
+    final textTheme = Theme.of(context).textTheme;
+
+    final IconData icone;
+    if (obrigatoria) {
+      icone = Icons.check_circle;
+    } else if (escolhaUnica) {
+      icone =
+          selecionada ? Icons.radio_button_checked : Icons.radio_button_unchecked;
+    } else {
+      icone = selecionada ? Icons.check_box : Icons.check_box_outline_blank;
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: T20Space.sm),
+      child: Opacity(
+        opacity: (podeSelecionar || obrigatoria) ? 1 : 0.55,
+        child: T20SurfaceCard(
+          enfase: selecionada || obrigatoria,
+          superficieAlt: !podeSelecionar && !obrigatoria,
+          onTap: podeSelecionar ? onTap : null,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      titulo,
+                      style: textTheme.titleSmall?.copyWith(
+                        color: (selecionada || obrigatoria)
+                            ? cs.primary
+                            : tokens.destaque,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: T20Space.xs),
+                  Icon(
+                    icone,
+                    size: 20,
+                    color: (selecionada || obrigatoria)
+                        ? cs.primary
+                        : tokens.textoSuave,
+                  ),
+                ],
+              ),
+              const SizedBox(height: T20Space.xs),
+              Wrap(
+                spacing: T20Space.xs,
+                runSpacing: T20Space.xs,
+                children: [
+                  if (obrigatoria)
+                    T20Badge(
+                      texto: badgeFixaTexto ?? 'Obrigatória',
+                      tom: T20BadgeTom.sucesso,
+                    ),
+                  if (atributo != null && atributo!.isNotEmpty)
+                    T20Badge(texto: atributo!, tom: T20BadgeTom.destaque),
+                  if (trainedOnly)
+                    const T20Badge(
+                      texto: 'Somente treinada',
+                      tom: T20BadgeTom.aviso,
+                    ),
+                  if (armorPenalty)
+                    const T20Badge(
+                      texto: 'Pen. armadura',
+                      tom: T20BadgeTom.neutro,
+                    ),
+                  if (jaTreinadaOutraFonte)
+                    const T20Badge(
+                      texto: 'Já treinada',
+                      tom: T20BadgeTom.sucesso,
+                    ),
+                ],
+              ),
+              if (descricao != null && descricao!.isNotEmpty) ...[
+                const SizedBox(height: T20Space.xs),
+                Text(
+                  descricao!,
+                  style: textTheme.bodySmall?.copyWith(color: tokens.textoSuave),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 Future<String?> abrirSeletorPericiaT20(
   BuildContext context, {
   required List<PericiaEntry> pericias,
@@ -231,6 +355,7 @@ Future<String?> abrirSeletorPoderT20(
   String titulo = 'Escolher poder geral',
   bool mostrarCategorias = true,
   bool validarRequisitos = true,
+  bool bloquearPorRequisitos = true,
 }) {
   return showModalBottomSheet<String>(
     context: context,
@@ -242,6 +367,7 @@ Future<String?> abrirSeletorPoderT20(
       titulo: titulo,
       mostrarCategorias: mostrarCategorias,
       validarRequisitos: validarRequisitos,
+      bloquearPorRequisitos: bloquearPorRequisitos,
     ),
   );
 }
@@ -254,6 +380,7 @@ class _SheetSeletorPoder extends StatefulWidget {
     required this.titulo,
     required this.mostrarCategorias,
     required this.validarRequisitos,
+    required this.bloquearPorRequisitos,
   });
 
   final WizardState state;
@@ -262,6 +389,7 @@ class _SheetSeletorPoder extends StatefulWidget {
   final String titulo;
   final bool mostrarCategorias;
   final bool validarRequisitos;
+  final bool bloquearPorRequisitos;
 
   @override
   State<_SheetSeletorPoder> createState() => _SheetSeletorPoderState();
@@ -421,12 +549,23 @@ class _SheetSeletorPoderState extends State<_SheetSeletorPoder> {
                           classe: widget.state.classeSelecionada,
                           poderesPorId: widget.state.poderesPorId,
                         );
-                  final disponivel = sel || (eleg?.ehElegivel ?? true);
-                  final motivoBloqueio = eleg == null || disponivel
+                  final bloqueadoPorReq = eleg != null &&
+                      (eleg.jaPossui ||
+                          (widget.bloquearPorRequisitos && !eleg.ehElegivel));
+                  final disponivel = sel || !bloqueadoPorReq;
+                  final temPendenciaAviso = !widget.bloquearPorRequisitos &&
+                      eleg != null &&
+                      !eleg.jaPossui &&
+                      eleg.pendencias.isNotEmpty;
+                  final motivoBloqueio = eleg == null
                       ? ''
-                      : eleg.jaPossui
+                      : eleg.jaPossui && !sel
                           ? 'Indisponível: você já possui este poder'
-                          : 'Indisponível — falta: ${eleg.pendencias.map((r) => r.descricao).join(' • ')}';
+                          : (!disponivel && eleg.pendencias.isNotEmpty)
+                              ? 'Indisponível — falta: ${eleg.pendencias.map((r) => r.descricao).join(' • ')}'
+                              : temPendenciaAviso
+                                  ? 'Requisito (validar nas próximas etapas): ${eleg.pendencias.map((r) => r.descricao).join(' • ')}'
+                                  : '';
 
                   return Opacity(
                     opacity: disponivel ? 1 : 0.62,
@@ -474,7 +613,7 @@ class _SheetSeletorPoderState extends State<_SheetSeletorPoder> {
                             Text(
                               motivoBloqueio,
                               style: textTheme.bodySmall?.copyWith(
-                                color: cs.error,
+                                color: temPendenciaAviso ? tokens.aviso : cs.error,
                               ),
                             ),
                           ] else if (eleg != null &&

@@ -25,6 +25,8 @@ class ValorCalculado {
 
   const ValorCalculado({required this.total, required this.parcelas});
 
+  String get totalFormatado => total >= 0 ? '+$total' : '$total';
+
   String get resumo => parcelas.map((p) => p.toString()).join(' • ');
 }
 
@@ -117,6 +119,7 @@ class FichaCalculada {
   final ValorCalculado deslocamentoMetros;
   final ValorCalculado cargaMaxima;
   final ValorCalculado rdPadrao;
+  final Map<String, ValorCalculado> rdTipada;
   final int penalidadeArmaduraTotal;
   final bool destrezaLimitadaPorArmaduraPesada;
 
@@ -136,6 +139,7 @@ class FichaCalculada {
     required this.deslocamentoMetros,
     required this.cargaMaxima,
     required this.rdPadrao,
+    this.rdTipada = const {},
     required this.penalidadeArmaduraTotal,
     required this.destrezaLimitadaPorArmaduraPesada,
     required this.totalPoderesTormentaEscalonamento,
@@ -150,3 +154,37 @@ class FichaCalculada {
 
   PericiaCalculada? pericia(String id) => pericias[id];
 }
+
+/// Ataque e dano calculados para uma arma equipada ou natural.
+class AtaqueCalculado {
+  final String armaId;
+  final String nome;
+  final String danoBase;
+  final ValorCalculado bonusAtaque;
+  final ValorCalculado bonusDano;
+  final String critico;
+  final String tipoDano;
+  final String? alcance;
+  final bool equipado;
+  final List<String> melhorias;
+
+  const AtaqueCalculado({
+    required this.armaId,
+    required this.nome,
+    required this.danoBase,
+    required this.bonusAtaque,
+    required this.bonusDano,
+    required this.critico,
+    required this.tipoDano,
+    this.alcance,
+    this.equipado = true,
+    this.melhorias = const [],
+  });
+
+  String get danoFormatado {
+    final b = bonusDano.total;
+    if (b == 0) return danoBase;
+    return b > 0 ? '$danoBase + $b' : '$danoBase - ${b.abs()}';
+  }
+}
+
